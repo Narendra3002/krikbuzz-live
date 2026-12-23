@@ -96,6 +96,14 @@ app.post('/api/admin/reset/:id', (req, res) => {
   matchState = { ...matchState, totalRuns: 0, totalWickets: 0, over: 0, ballInOver: 0, seq: 0 };
   res.json({ ok: true, message: "Match reset" });
 });
+app.get('/api/admin/stats', (req, res) => {
+  res.json({
+    totalUsers: users.length,
+    totalPredictions: predictions.length,
+    totalChats: chats.length,
+    totalBalls: balls.length
+  });
+});
 // --- Ball Simulator ---
 let score = { runs: 0, wickets: 0, legalBalls: 0, innings: 1 };
 let batsmen = [{ name: "Rohit", runs: 0, balls: 0 }, { name: "Kohli", runs: 0, balls: 0 }];
