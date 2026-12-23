@@ -35,8 +35,16 @@ export default function App() {
 
   const resetMatch = async () => {
     if (!confirm("Reset match? All balls, predictions, chat will clear.")) return;
-    await fetch(`https://krikbuzz-live-synb.onrender.com/api/admin/reset/demo`, { method: "POST" });
+    if (!token) return alert("Login as admin first");
+    const res = await fetch(`https://krikbuzz-live-synb.onrender.com/api/admin/reset/demo`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    const data = await res.json();
+    if (!res.ok) return alert(data.error || "Not allowed - admin only");
+    alert("Match reset ✅");
     setBalls([]); setPredictions([]); setChats([]); setBoard([]);
+    setLastSeq(0);
   };
 
   useEffect(() => {
@@ -118,7 +126,7 @@ export default function App() {
           </div>
         ) : (
           <div className="flex justify-between items-center">
-            <p>Welcome, <b>{user.name}</b> ({user.email})</p>
+            <p>Welcome, <b>{user.name}</b> ({user.email}) {user.role === "admin" && <span className="bg-red-100 text-red-700 text-xs px-2 py-1 rounded">ADMIN</span>}</p>
             <button onClick={logout} className="border px-3 py-1 rounded">Logout</button>
           </div>
         )}
@@ -179,11 +187,15 @@ export default function App() {
           <button onClick={sendChat} className="bg-green-600 text-white px-4 rounded">Send</button>
         </div>
 
-        <h2 className="font-bold mt-6 mb-2">⚙️ Admin Panel</h2>
-        <div className="bg-gray-50 p-3 rounded">
-          {stats && <p className="text-sm mb-2">Users: {stats.totalUsers} • Predictions: {stats.totalPredictions} • Chats: {stats.totalChats} • Balls: {stats.totalBalls}</p>}
-          <button onClick={resetMatch} className="bg-red-600 text-white px-4 py-2 rounded">Reset Match</button>
-        </div>
+        {user?.role === "admin" && (
+          <>
+            <h2 className="font-bold mt-6 mb-2">⚙️ Admin Panel</h2>
+            <div className="bg-gray-50 p-3 rounded">
+              {stats && <p className="text-sm mb-2">Users: {stats.totalUsers} • Predictions: {stats.totalPredictions} • Chats: {stats.totalChats} • Balls: {stats.totalBalls}</p>}
+              <button onClick={resetMatch} className="bg-red-600 text-white px-4 py-2 rounded">Reset Match</button>
+            </div>
+          </>
+        )}
       </div>
     </div>
   );
