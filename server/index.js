@@ -1,10 +1,12 @@
-// server/index.js - Krikbuzz Live
+// server/index.js - MATCHES FRONTEND CONTRACT
 import dotenv from "dotenv";
 dotenv.config();
 import express from "express";
 import cors from "cors";
 import fs from "fs";
 import path from "path";
+import http from "http";
+import { WebSocketServer } from "ws";
 import { fileURLToPath } from "url";
 
 const __filename = fileURLToPath(import.meta.url);
@@ -12,199 +14,205 @@ const __dirname = path.dirname(__filename);
 const app = express();
 app.use(cors());
 app.use(express.json());
-
 const PORT = process.env.PORT || 10000;
 const GROQ_KEY = process.env.GROQ_API_KEY;
 const GROQ_MODEL = "openai/gpt-oss-20b";
 const DB_FILE = path.join(__dirname, "data.json");
 
 // ---------- DB ----------
-let db = { chats: [], predictions: [], balls: [] };
-if (fs.existsSync(DB_FILE)) {
-  try { db = JSON.parse(fs.readFileSync(DB_FILE, "utf8")); } catch {}
-}
-function save() { fs.writeFileSync(DB_FILE, JSON.stringify(db, null, 2)); }
-if (!db.balls.length) {
-  // Seed demo match: MI vs CSK style, 33/3 in 4.1 overs
-  db.balls = [
-    { seq: 1, over: 0, ball: 1, runs: 1, wicket: false, batter: "Rohit Sharma", bowler: "Deepak Chahar", commentary: "Pushed to long-on for a single." },
-    { seq: 2, over: 0, ball: 2, runs: 4, wicket: false, batter: "Rohit Sharma", bowler: "Deepak Chahar", commentary: "Beautiful cover drive, four!" },
-    { seq: 3, over: 0, ball: 3, runs: 0, wicket: false, batter: "Rohit Sharma", bowler: "Deepak Chahar", commentary: "Beaten outside off." },
-    { seq: 4, over: 0, ball: 4, runs: 1, wicket: false, batter: "Rohit Sharma", bowler: "Deepak Chahar", commentary: "Worked to square leg." },
-    { seq: 5, over: 0, ball: 5, runs: 0, wicket: true, batter: "Ishan Kishan", bowler: "Deepak Chahar", commentary: "Edged behind! Big wicket." },
-    { seq: 6, over: 0, ball: 6, runs: 2, wicket: false, batter: "Suryakumar Yadav", bowler: "Deepak Chahar", commentary: "Clipped for two." },
-    { seq: 7, over: 1, ball: 1, runs: 6, wicket: false, batter: "Suryakumar Yadav", bowler: "Trent Boult", commentary: "Picked up over fine leg, SIX!" },
-    { seq: 8, over: 1, ball: 2, runs: 0, wicket: true, batter: "Suryakumar Yadav", bowler: "Trent Boult", commentary: "Bowled! Yorker crashes into stumps." },
-    { seq: 9, over: 1, ball: 3, runs: 1, wicket: false, batter: "Tilak Varma", bowler: "Trent Boult", commentary: "Single to mid-on." },
-    { seq: 10, over: 1, ball: 4, runs: 4, wicket: false, batter: "Rohit Sharma", bowler: "Trent Boult", commentary: "Short and punished, four!" },
-    { seq: 11, over: 1, ball: 5, runs: 1, wicket: false, batter: "Rohit Sharma", bowler: "Trent Boult", commentary: "Tucked to deep square." },
-    { seq: 12, over: 1, ball: 6, runs: 0, wicket: false, batter: "Tilak Varma", bowler: "Trent Boult", commentary: "Dot, good length." },
-    { seq: 13, over: 2, ball: 1, runs: 1, wicket: false, batter: "Rohit Sharma", bowler: "Ravindra Jadeja", commentary: "Pushed to long-off." },
-    { seq: 14, over: 2, ball: 2, runs: 2, wicket: false, batter: "Tilak Varma", bowler: "Ravindra Jadeja", commentary: "Driven, two runs." },
-    { seq: 15, over: 2, ball: 3, runs: 0, wicket: true, batter: "Tilak Varma", bowler: "Ravindra Jadeja", commentary: "Stumped! Beaten in flight." },
-    { seq: 16, over: 2, ball: 4, runs: 1, wicket: false, batter: "Hardik Pandya", bowler: "Ravindra Jadeja", commentary: "Single down the ground." },
-    { seq: 17, over: 2, ball: 5, runs: 4, wicket: false, batter: "Rohit Sharma", bowler: "Ravindra Jadeja", commentary: "Swept away for four!" },
-    { seq: 18, over: 2, ball: 6, runs: 1, wicket: false, batter: "Rohit Sharma", bowler: "Ravindra Jadeja", commentary: "Worked to deep midwicket." },
-    { seq: 19, over: 3, ball: 1, runs: 0, wicket: false, batter: "Hardik Pandya", bowler: "Matheesha Pathirana", commentary: "Slower ball, dot." },
-    { seq: 20, over: 3, ball: 2, runs: 1, wicket: false, batter: "Hardik Pandya", bowler: "Matheesha Pathirana", commentary: "Single to third man." },
-    { seq: 21, over: 3, ball: 3, runs: 1, wicket: false, batter: "Rohit Sharma", bowler: "Matheesha Pathirana", commentary: "Flicked for one." },
-    { seq: 22, over: 3, ball: 4, runs: 0, wicket: false, batter: "Hardik Pandya", bowler: "Matheesha Pathirana", commentary: "Beaten! Good yorker." },
-    { seq: 23, over: 3, ball: 5, runs: 1, wicket: false, batter: "Hardik Pandya", bowler: "Matheesha Pathirana", commentary: "Pushed to long-on." },
-    { seq: 24, over: 3, ball: 6, runs: 1, wicket: false, batter: "Rohit Sharma", bowler: "Matheesha Pathirana", commentary: "Single to keep strike." },
-    { seq: 25, over: 4, ball: 1, runs: 1, wicket: false, batter: "Hardik Pandya", bowler: "Deepak Chahar", commentary: "Driven to long-off, one." },
-  ];
-  save();
-}
+let db = { users: [], chats: [], predictions: [], balls: [] };
+if (fs.existsSync(DB_FILE)) { try { db = JSON.parse(fs.readFileSync(DB_FILE, "utf8")); } catch {} }
+if (!db.users) db.users = [];
+if (!db.chats) db.chats = [];
+if (!db.predictions) db.predictions = [];
+if (!db.balls) db.balls = [];
+// seed admin
+if (!db.users.find(u=>u.email==="admin@test.com")) db.users.push({ id:1, name:"Admin", email:"admin@test.com", password:"admin123", role:"admin" });
+function save(){ try{ fs.writeFileSync(DB_FILE, JSON.stringify(db,null,2)); }catch{} }
 
-// ---------- Helpers ----------
-function score() {
-  const runs = db.balls.reduce((s, b) => s + b.runs, 0);
-  const wkts = db.balls.filter(b => b.wicket).length;
-  const last = db.balls[db.balls.length - 1];
-  const overs = last ? `${last.over}.${last.ball}` : "0.0";
-  return { runs, wickets: wkts, overs };
+// ---------- Balls with FRONTEND fields ----------
+function rebuildTotals(){
+  let tr=0, tw=0;
+  for(const b of db.balls){
+    tr+=b.runs; if(b.isWicket) tw++;
+    b.totalRuns=tr; b.totalWickets=tw;
+    b.innings=b.innings||1;
+  }
 }
-function topScorer() {
-  const map = {};
-  for (const b of db.balls) map[b.batter] = (map[b.batter] || 0) + b.runs;
-  let top = ["-", 0];
-  for (const [k, v] of Object.entries(map)) if (v > top[1]) top = [k, v];
-  return { name: top[0], runs: top[1], all: map };
-}
+if(!db.balls.length){
+  const seed=[
+    [0,1,1,false,"Rohit Sharma","Pushed to long-on for a single."],
+    [0,2,4,false,"Rohit Sharma","Beautiful cover drive, four!"],
+    [0,3,0,false,"Rohit Sharma","Beaten outside off."],
+    [0,4,1,false,"Rohit Sharma","Worked to square leg."],
+    [0,5,0,true,"Ishan Kishan","Edged behind! Big wicket."],
+    [0,6,2,false,"Suryakumar Yadav","Clipped for two."],
+    [1,1,6,false,"Suryakumar Yadav","Picked up over fine leg, SIX!"],
+    [1,2,0,true,"Suryakumar Yadav","Bowled! Yorker crashes into stumps."],
+    [1,3,1,false,"Tilak Varma","Single to mid-on."],
+    [1,4,4,false,"Rohit Sharma","Short and punished, four!"],
+    [1,5,1,false,"Rohit Sharma","Tucked to deep square."],
+    [1,6,0,false,"Tilak Varma","Dot, good length."],
+    [2,1,1,false,"Rohit Sharma","Pushed to long-off."],
+    [2,2,2,false,"Tilak Varma","Driven, two runs."],
+    [2,3,0,true,"Tilak Varma","Stumped! Beaten in flight."],
+    [2,4,1,false,"Hardik Pandya","Single down the ground."],
+    [2,5,4,false,"Rohit Sharma","Swept away for four!"],
+    [2,6,1,false,"Rohit Sharma","Worked to deep midwicket."],
+    [3,1,0,false,"Hardik Pandya","Slower ball, dot."],
+    [3,2,1,false,"Hardik Pandya","Single to third man."],
+    [3,3,1,false,"Rohit Sharma","Flicked for one."],
+    [3,4,0,false,"Hardik Pandya","Beaten! Good yorker."],
+    [3,5,1,false,"Hardik Pandya","Pushed to long-on."],
+    [3,6,1,false,"Rohit Sharma","Single to keep strike."],
+    [4,1,1,false,"Hardik Pandya","Driven to long-off, one."],
+  ];
+  db.balls = seed.map(([over,ballInOver,runs,isWicket,batsman,commentary],i)=>({
+    seq:i+1, innings:1, over, ballInOver, runs, isWicket,
+    batsman, batter:batsman, bowler:"Deepak Chahar", commentary,
+    wicket:isWicket, ball:ballInOver, totalRuns:0, totalWickets:0
+  }));
+  rebuildTotals(); save();
+} else rebuildTotals();
+
+function score(){ const l=db.balls[db.balls.length-1]; return { runs:l?l.totalRuns:0, wickets:l?l.totalWickets:0, overs:l?`${l.over}.${l.ballInOver}`:"0.0", totalRuns:l?l.totalRuns:0, totalWickets:l?l.totalWickets:0 }; }
 
 // ---------- Groq ----------
-async function groqChat(messages) {
-  if (!GROQ_KEY) return null;
-  try {
-    const r = await fetch("https://api.groq.com/openai/v1/chat/completions", {
-      method: "POST",
-      headers: { "Authorization": `Bearer ${GROQ_KEY}`, "Content-Type": "application/json" },
-      body: JSON.stringify({ model: GROQ_MODEL, messages, temperature: 0.3, max_tokens: 300 }),
-    });
-    const j = await r.json();
-    if (j?.error) console.log("GROQ ERROR:", j.error.message);
-    return j?.choices?.[0]?.message?.content?.trim() || null;
-  } catch (e) { console.log("GROQ FETCH ERROR:", e.message); return null; }
+async function groqChat(messages){
+  if(!GROQ_KEY) return null;
+  try{
+    const r=await fetch("https://api.groq.com/openai/v1/chat/completions",{method:"POST",headers:{"Authorization":`Bearer ${GROQ_KEY}`,"Content-Type":"application/json"},body:JSON.stringify({model:GROQ_MODEL,messages,temperature:0.3,max_tokens:300})});
+    const j=await r.json();
+    if(j?.error) console.log("GROQ ERROR:",j.error.message);
+    return j?.choices?.[0]?.message?.content?.trim()||null;
+  }catch(e){ console.log("GROQ FETCH ERROR:",e.message); return null; }
 }
 
-// ---------- Routes ----------
-app.get("/api/health", (req, res) => {
-  res.json({ status: "ok", ai: GROQ_KEY ? "groq-enabled" : "groq-missing", score: score() });
+// ---------- Auth (simple, matches frontend) ----------
+function makeToken(user){ return Buffer.from(`${user.id}:${user.email}`).toString("base64"); }
+function getUserFromToken(req){
+  const h=req.headers.authorization||""; const t=h.replace("Bearer ","");
+  if(!t) return null;
+  try{ const [id,email]=Buffer.from(t,"base64").toString().split(":"); return db.users.find(u=>String(u.id)===id && u.email===email)||null; }catch{ return null; }
+}
+app.post("/api/auth/signup", (req,res)=>{
+  const {email,password,name}=req.body||{};
+  if(!email||!password||!name) return res.status(400).json({error:"all fields required"});
+  if(db.users.find(u=>u.email===email)) return res.status(400).json({error:"user exists, login"});
+  const user={id:Date.now(),name,email,password,role:"user"}; db.users.push(user); save();
+  res.json({token:makeToken(user),user:{name:user.name,email:user.email,role:user.role}});
+});
+app.post("/api/auth/login", (req,res)=>{
+  const {email,password}=req.body||{};
+  const user=db.users.find(u=>u.email===email && u.password===password);
+  if(!user) return res.status(401).json({error:"invalid email/password"});
+  res.json({token:makeToken(user),user:{name:user.name,email:user.email,role:user.role}});
 });
 
-app.get("/api/matches/demo", (req, res) => {
-  const s = score();
-  res.json({
-    id: "demo", matchId: "demo", team1: "MI", team2: "CSK",
-    runs: s.runs, wickets: s.wickets, overs: s.overs,
-    totalRuns: s.runs, totalWickets: s.wickets,
-    score: s, // <-- frontend reads data.score.runs
-    balls: db.balls,
-    lastBall: db.balls[db.balls.length-1] || null
-  });
-});
+// ---------- Health / Match ----------
+app.get("/api/health",(req,res)=>res.json({status:"ok",ai:GROQ_KEY?"groq-enabled":"groq-missing",score:score()}));
+app.get("/api/matches/demo",(req,res)=>{ const s=score(); res.json({id:"demo",team1:"IND",team2:"AUS",...s,score:s,balls:db.balls}); });
+app.get("/api/matches/demo/balls",(req,res)=>{ const since=parseInt(req.query.since||"0"); res.json({balls:db.balls.filter(b=>b.seq>since),...score(),score:score()}); });
 
-app.get("/api/matches/demo/balls", (req, res) => {
-  const since = parseInt(req.query.since || "0");
-  res.json({ balls: db.balls.filter(b => b.seq > since), ...score() });
-});
-
-// ASK - GROQ FIRST, template only as fallback
-app.post("/api/matches/demo/ask", async (req, res) => {
-  const question = (req.body?.question || "").trim();
-  if (!question) return res.status(400).json({ error: "question required" });
-  const s = score();
-  const top = topScorer();
-  const ballsText = db.balls.slice(-30).map(b =>
-    `Over ${b.over}.${b.ball}: ${b.batter} vs ${b.bowler} - ${b.runs} run(s) ${b.wicket ? "WICKET" : ""} - ${b.commentary}`
-  ).join("\n");
-
-  // 1. Try Groq for EVERY question
-  const groqAns = await groqChat([
-    { role: "system", content: `You are a cricket analyst for a LIVE match. Current score: ${s.runs}/${s.wickets} in ${s.overs} overs. Top scorer: ${top.name} ${top.runs} runs.\n\nBall-by-ball:\n${ballsText}\n\nRules: Answer ONLY from balls above. Do NOT invent players, scores, or future events. If question is about future (who will win, next ball, tomorrow) say exactly: "I don't have that data — I only answer from live balls so far." Keep answer under 60 words.` },
-    { role: "user", content: question },
+// ---------- Ask ----------
+app.post("/api/matches/demo/ask", async (req,res)=>{
+  const question=(req.body?.question||"").trim();
+  if(!question) return res.status(400).json({error:"question required"});
+  const s=score();
+  const ballsText=db.balls.slice(-30).map(b=>`Over ${b.over}.${b.ballInOver}: ${b.batsman} - ${b.runs} run(s) ${b.isWicket?"WICKET":""} - ${b.commentary}`).join("\n");
+  const groqAns=await groqChat([
+    {role:"system",content:`You are cricket analyst. Score: ${s.runs}/${s.wickets} in ${s.overs}.\nBalls:\n${ballsText}\nAnswer ONLY from balls. Never invent. If future/tomorrow/winner, say exactly: "I don't have that data — I only answer from live balls so far." Under 60 words.`},
+    {role:"user",content:question}
   ]);
-  if (groqAns) return res.json({ answer: groqAns });
-
-  // 2. Fallback if Groq fails / no key
-  const q = question.toLowerCase();
-  if (q.includes("top scorer")) return res.json({ answer: `${top.name} is top scorer with ${top.runs} runs.` });
-  if (q.includes("score")) return res.json({ answer: `Current score is ${s.runs}/${s.wickets} in ${s.overs} overs.` });
-  return res.json({ answer: `Current score is ${s.runs}/${s.wickets} in ${s.overs} overs. Top scorer is ${top.name} with ${top.runs} runs.` });
+  if(groqAns) return res.json({answer:groqAns});
+  return res.json({answer:`Current score is ${s.runs}/${s.wickets} in ${s.overs} overs.`});
 });
 
-// CHAT - Groq moderation + blocklist
-const BLOCK = ["stupid", "idiot", "fuck", "bitch", "bastard", "damn you", "kill yourself"];
-app.post("/api/matches/demo/chat", async (req, res) => {
-  const message = (req.body?.message || "").trim();
-  const user = (req.body?.user || "Fan").trim().slice(0, 20);
-  if (!message) return res.status(400).json({ error: "message required" });
-
-  const low = message.toLowerCase();
-  if (BLOCK.some(w => low.includes(w))) {
-    return res.status(422).json({ error: "Message blocked: contains abusive language." });
-  }
-  // Groq moderation for insults not in list
-  const mod = await groqChat([
-    { role: "system", content: `You are a chat moderator. Reply ONLY with "ALLOW" or "BLOCK". BLOCK if message has insult, abuse, hate, harassment, sexual content, or personal attack. Otherwise ALLOW.` },
-    { role: "user", content: message },
-  ]);
-  if (mod && mod.toUpperCase().includes("BLOCK")) {
-    return res.status(422).json({ error: "Message blocked by AI moderator." });
-  }
-
-  const msg = { id: Date.now(), user, message, time: new Date().toISOString() };
-  db.chats.push(msg);
-  if (db.chats.length > 100) db.chats = db.chats.slice(-100);
-  save();
-  res.json({ ok: true, message: msg });
+// ---------- Chat - RETURNS ARRAY ----------
+const BLOCK=["stupid","idiot","fuck","bitch","bastard","kill yourself"];
+app.get("/api/matches/demo/chat",(req,res)=>res.json(db.chats.slice(-50)));
+app.post("/api/matches/demo/chat", async (req,res)=>{
+  const message=(req.body?.message||req.body?.text||"").trim();
+  const user=(req.body?.user||"Fan").trim().slice(0,20);
+  if(!message) return res.status(400).json({error:"message required"});
+  const low=message.toLowerCase();
+  if(BLOCK.some(w=>low.includes(w))) return res.status(422).json({error:"blocked"});
+  const mod=await groqChat([{role:"system",content:`Moderator. Reply ONLY ALLOW or BLOCK. BLOCK if insult, abuse, hate, harassment, sexual, personal attack. Otherwise ALLOW.`},{role:"user",content:message}]);
+  if(mod && mod.toUpperCase().includes("BLOCK")) return res.status(422).json({error:"blocked by AI moderator"});
+  const msg={id:Date.now(),user,message,text:message,time:new Date().toISOString()};
+  db.chats.push(msg); save();
+  broadcast({type:"chat",chat:msg});
+  res.json({ok:true,message:msg});
 });
 
-app.get("/api/matches/demo/chat", (req, res) => res.json({ messages: db.chats.slice(-50) }));
+// ---------- Predictions - RETURNS ARRAY ----------
+app.get("/api/matches/demo/predictions",(req,res)=>res.json(db.predictions.slice(-50)));
+app.get("/api/matches/demo/predict",(req,res)=>res.json(db.predictions.slice(-50)));
+app.post("/api/matches/demo/predictions", (req,res)=>{
+  const userObj=getUserFromToken(req);
+  const userName=userObj?userObj.name:(req.body?.user||"Guest");
+  const {innings,over,bucket,prediction}=req.body||{};
+  if(bucket===undefined && prediction===undefined) return res.status(400).json({error:"bucket required"});
+  const p={id:Date.now(),user:userName,innings:innings||1,over:over??5,bucket:bucket||String(prediction),prediction:bucket||String(prediction),scored:false,points:0,time:new Date().toISOString()};
+  db.predictions.push(p); save();
+  res.json({ok:true,prediction:p});
+});
+// alias old path
+app.post("/api/matches/demo/predict",(req,res)=>{
+  const userObj=getUserFromToken(req);
+  const userName=userObj?userObj.name:(req.body?.user||"Guest");
+  const {innings,over,bucket,prediction}=req.body||{};
+  const p={id:Date.now(),user:userName,innings:innings||1,over:over??5,bucket:bucket||String(prediction),prediction:bucket||String(prediction),scored:false,points:0,time:new Date().toISOString()};
+  db.predictions.push(p); save(); res.json({ok:true,prediction:p});
+});
 
-// PREDICT - Over 5
-app.post("/api/matches/demo/predict", (req, res) => {
-  const { user, prediction } = req.body || {};
-  if (!user || prediction === undefined) return res.status(400).json({ error: "user and prediction required" });
-  const p = { id: Date.now(), user: String(user).slice(0, 20), prediction: Number(prediction), time: new Date().toISOString() };
-  db.predictions.push(p);
-  save();
-  res.json({ ok: true, prediction: p });
-});
-app.get("/api/matches/demo/predictions", (req, res) => res.json({ predictions: db.predictions.slice(-50) }));
-
-// LEADERBOARD (from predictions + chat activity)
-app.get("/api/matches/demo/leaderboard", (req, res) => {
-  const points = {};
-  for (const c of db.chats) points[c.user] = (points[c.user] || 0) + 5;
-  for (const p of db.predictions) points[p.user] = (points[p.user] || 0) + 10;
-  const board = Object.entries(points).map(([user, pts]) => ({ user, points: pts })).sort((a, b) => b.points - a.points).slice(0, 10);
-  res.json({ leaderboard: board });
+// ---------- Leaderboard - RETURNS ARRAY ----------
+app.get("/api/matches/demo/leaderboard",(req,res)=>{
+  const map={};
+  for(const c of db.chats){ map[c.user]=map[c.user]||{user:c.user,points:0,predictions:0}; map[c.user].points+=1; }
+  for(const p of db.predictions){ map[p.user]=map[p.user]||{user:p.user,points:0,predictions:0}; map[p.user].points+=10; map[p.user].predictions+=1; }
+  const board=Object.values(map).sort((a,b)=>b.points-a.points).slice(0,10);
+  res.json(board);
 });
 
-// SIMULATE next ball (for demo live feel) - adds a ball with Groq commentary if available
-app.post("/api/matches/demo/next-ball", async (req, res) => {
-  const last = db.balls[db.balls.length - 1];
-  let over = last.over, ball = last.ball + 1;
-  if (ball > 6) { over++; ball = 1; }
-  const runsOptions = [0, 1, 1, 2, 4, 0, 1, 6];
-  const runs = runsOptions[Math.floor(Math.random() * runsOptions.length)];
-  const wicket = Math.random() < 0.12;
-  const batters = ["Rohit Sharma", "Hardik Pandya", "Tilak Varma"];
-  const batter = batters[Math.floor(Math.random() * batters.length)];
-  let commentary = wicket ? "Bowled! Big moment!" : runs === 4 ? "Crashed away for four!" : runs === 6 ? "Launched over long-on, SIX!" : runs === 0 ? "Dot ball, good pressure." : `Worked away for ${runs} run(s).`;
-  const groqC = await groqChat([
-    { role: "system", content: "You are a cricket commentator. Write 1 short exciting commentary line (under 15 words) for this ball. No extra text." },
-    { role: "user", content: `Over ${over}.${ball}: ${batter} scores ${runs} runs, wicket: ${wicket}` },
-  ]);
-  if (groqC) commentary = groqC;
-  const nb = { seq: db.balls.length + 1, over, ball, runs, wicket, batter, bowler: "Deepak Chahar", commentary };
-  db.balls.push(nb);
-  save();
-  res.json({ ball: nb, ...score() });
+// ---------- Admin ----------
+app.get("/api/admin/stats",(req,res)=>{
+  res.json({totalUsers:db.users.length,totalPredictions:db.predictions.length,totalChats:db.chats.length,totalBalls:db.balls.length,...score()});
 });
-app.get("/api/admin/stats", (req,res)=>{
-  const s = score();
-  res.json({ totalBalls: db.balls.length, totalChats: db.chats.length, totalPredictions: db.predictions.length, score: s, runs: s.runs, wickets: s.wickets, overs: s.overs });
+app.post("/api/admin/reset/demo",(req,res)=>{
+  const u=getUserFromToken(req);
+  if(!u||u.role!=="admin") return res.status(403).json({error:"admin only"});
+  db.balls=[]; db.chats=[]; db.predictions=[]; save();
+  res.json({ok:true});
 });
-app.listen(PORT, () => console.log(`Server on ${PORT} | Groq: ${GROQ_KEY ? "enabled" : "MISSING"}`));
+
+// ---------- Server + WS ----------
+const server=http.createServer(app);
+const wss=new WebSocketServer({server});
+let clients=new Set();
+function broadcast(obj){ const s=JSON.stringify(obj); for(const ws of clients){ try{ if(ws.readyState===1) ws.send(s); }catch{} } }
+wss.on("connection",(ws,req)=>{
+  clients.add(ws);
+  ws.send(JSON.stringify({type:"init",balls:db.balls,score:score()}));
+  // also send last ball in frontend flat shape
+  const last=db.balls[db.balls.length-1];
+  if(last) ws.send(JSON.stringify({type:"ball",...last}));
+  ws.on("close",()=>clients.delete(ws));
+});
+// Simulate a new ball every 25s so LIVE actually moves
+setInterval(async ()=>{
+  const last=db.balls[db.balls.length-1]; let over=last?last.over:0, ballInOver=last?last.ballInOver+1:1;
+  if(ballInOver>6){ over++; ballInOver=1; }
+  const runsOptions=[0,1,1,2,4,0,1,6]; const runs=runsOptions[Math.floor(Math.random()*runsOptions.length)];
+  const isWicket=Math.random()<0.12;
+  const batters=["Rohit Sharma","Hardik Pandya","Tilak Varma"]; const batsman=batters[Math.floor(Math.random()*batters.length)];
+  let commentary=isWicket?"Bowled! Big moment!":runs===4?"Crashed away for four!":runs===6?"Launched over long-on, SIX!":runs===0?"Dot ball, good pressure.":`Worked away for ${runs} run(s).`;
+  const groqC=await groqChat([{role:"system",content:"Cricket commentator. 1 short line under 15 words."},{role:"user",content:`Over ${over}.${ballInOver}: ${batsman} ${runs} runs wicket:${isWicket}`}]);
+  if(groqC) commentary=groqC;
+  const prev=db.balls[db.balls.length-1];
+  const nb={seq:db.balls.length+1,innings:1,over,ballInOver,runs,isWicket,batsman,batter:batsman,bowler:"Deepak Chahar",commentary,wicket:isWicket,ball:ballInOver,totalRuns:(prev?prev.totalRuns:0)+runs,totalWickets:(prev?prev.totalWickets:0)+(isWicket?1:0)};
+  db.balls.push(nb); save();
+  broadcast({type:"ball",...nb});
+},25000);
+
+server.listen(PORT,()=>console.log(`Server on ${PORT} | Groq: ${GROQ_KEY?"enabled":"MISSING"}`));
