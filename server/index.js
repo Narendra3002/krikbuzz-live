@@ -46,11 +46,11 @@ async function aiCommentary(ball) {
 }
 async function aiModeration(text) {
   // Blocklist first - fast
-  const BANNED = ["fuck","shit","bitch","bastard","kill you","hate you"];
+  const BANNED = ["fuck","shit","bitch","bastard","kill you","hate you","stupid","idiot","dumb","useless","fool","shut up","loser"];
   if (BANNED.some(w => text.toLowerCase().includes(w))) return true;
   // Groq check for other abuse - catches "you are stupid" etc.
   const ai = await groqChat([
-    { role: "system", content: "You are a chat moderator. Reply ONLY BLOCK or ALLOW. BLOCK if abusive, hateful, harassing, sexual, threatening. Otherwise ALLOW." },
+    { role: "system", content: "You are a chat moderator. Reply ONLY BLOCK or ALLOW. BLOCK if abusive, hateful, harassing, insulting, mocking, calling someone stupid/dumb/idiot/useless, sexual, threatening. Even mild insults = BLOCK. Otherwise ALLOW." },
     { role: "user", content: text }
   ], 5);
   return ai && ai.toUpperCase().includes("BLOCK");
