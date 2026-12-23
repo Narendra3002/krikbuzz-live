@@ -5,22 +5,20 @@ app.get('/api/health', (req, res) => res.json({ ok: true }));
 app.use(cors());
 app.use(express.json());
 
-app.get('/api/health', (req, res) => {
-  res.json({ ok: true, time: new Date().toISOString() });
-});
-
 const jwt = require('jsonwebtoken');
 const bcrypt = require('bcryptjs');
 
 const users = [];
 const JWT_SECRET = "krikbuzz-secret-123";
+const ADMIN_EMAIL = "narendrasai3002@gmail.com";
 
 app.post('/api/auth/signup', async (req, res) => {
   const { email, password, name } = req.body;
   if (!email || !password || !name) return res.status(400).json({ error: "missing fields" });
   if (users.find(u => u.email === email)) return res.status(400).json({ error: "user exists" });
   const hash = await bcrypt.hash(password, 10);
-  const user = { id: Date.now().toString(), email, name, password: hash, role: "fan" };
+  const role = email === ADMIN_EMAIL ? "admin" : "fan";
+  const user = { id: Date.now().toString(), email, name, password: hash, role };
   users.push(user);
   const token = jwt.sign({ id: user.id, role: user.role }, JWT_SECRET);
   res.json({ token, user: { id: user.id, email, name, role: user.role } });
@@ -63,6 +61,7 @@ app.post('/api/matches/:id/predict', (req, res) => {
 app.get('/api/matches/:id/predictions', (req, res) => {
   res.json(predictions.filter(p => p.matchId === req.params.id));
 });
+
 // --- Chat ---
 let chats = [];
 app.post('/api/matches/:id/chat', (req, res) => {
@@ -75,6 +74,7 @@ app.post('/api/matches/:id/chat', (req, res) => {
 app.get('/api/matches/:id/chat', (req, res) => {
   res.json(chats.filter(c => c.matchId === req.params.id).slice(-50));
 });
+
 // --- Leaderboard ---
 app.get('/api/matches/:id/leaderboard', (req, res) => {
   const map = {};
@@ -86,16 +86,29 @@ app.get('/api/matches/:id/leaderboard', (req, res) => {
   const board = Object.values(map).sort((a,b) => b.points - a.points);
   res.json(board);
 });
+
 // --- Admin ---
-app.post('/api/admin/reset/:id', (req, res) => {
+function requireAdmin(req, res, next) {
+  const token = (req.headers.authorization || "").replace("Bearer ", "");
+  if (!token) return res.status(401).json({ error: "login required" });
+  try {
+    const decoded = jwt.verify(token, JWT_SECRET);
+    if (decoded.role !== "admin") return res.status(403).json({ error: "admin only" });
+    next();
+  } catch { return res.status(401).json({ error: "invalid token" }); }
+}
+
+app.post('/api/admin/reset/:id', requireAdmin, (req, res) => {
   balls.length = 0;
   predictions.length = 0;
-  if (typeof chats !== 'undefined') chats.length = 0;
-  if (typeof chatMessages !== 'undefined') chatMessages.length = 0;
-  if (typeof messages !== 'undefined') messages.length = 0;
-  matchState = { ...matchState, totalRuns: 0, totalWickets: 0, over: 0, ballInOver: 0, seq: 0 };
+  chats.length = 0;
+  seqCounter = 0;
+  score = { runs: 0, wickets: 0, legalBalls: 0, innings: 1 };
+  batsmen = [{ name: "Rohit", runs: 0, balls: 0 }, { name: "Kohli", runs: 0, balls: 0 }];
+  striker = 0;
   res.json({ ok: true, message: "Match reset" });
 });
+
 app.get('/api/admin/stats', (req, res) => {
   res.json({
     totalUsers: users.length,
@@ -104,13 +117,13 @@ app.get('/api/admin/stats', (req, res) => {
     totalBalls: balls.length
   });
 });
+
 // --- Ball Simulator ---
 let score = { runs: 0, wickets: 0, legalBalls: 0, innings: 1 };
 let batsmen = [{ name: "Rohit", runs: 0, balls: 0 }, { name: "Kohli", runs: 0, balls: 0 }];
 let striker = 0;
 
 function simulateBall() {
-  // Innings end: 10 wickets OR 120 balls (20 overs)
   if (score.wickets >= 10 || score.legalBalls >= 120) {
     console.log(`Innings ${score.innings} over! Final: ${score.runs}/${score.wickets}`);
     score = { runs: 0, wickets: 0, legalBalls: 0, innings: score.innings + 1 };
