@@ -21,7 +21,7 @@ export default function App() {
   const userName = user?.name || "Guest";
 
   const doAuth = async () => {
-    const url = isSignup ? "http://localhost:4000/api/auth/signup" : "http://localhost:4000/api/auth/login";
+    const url = isSignup ? "https://krikbuzz-live-synb.onrender.com/api/auth/signup" : "https://krikbuzz-live-synb.onrender.com/api/auth/login";
     const body = isSignup ? { email, password, name } : { email, password };
     const res = await fetch(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
     const data = await res.json();
@@ -35,14 +35,14 @@ export default function App() {
 
   const resetMatch = async () => {
     if (!confirm("Reset match? All balls, predictions, chat will clear.")) return;
-    await fetch(`http://localhost:4000/api/admin/reset/demo`, { method: "POST" });
+    await fetch(`https://krikbuzz-live-synb.onrender.com/api/admin/reset/demo`, { method: "POST" });
     setBalls([]); setPredictions([]); setChats([]); setBoard([]);
   };
 
   useEffect(() => {
     const fetchBalls = async () => {
       try {
-        const res = await fetch(`http://localhost:4000/api/matches/demo/balls?since=${lastSeq}`);
+        const res = await fetch(`https://krikbuzz-live-synb.onrender.com/api/matches/demo/balls?since=${lastSeq}`);
         const data = await res.json();
         if (data.balls?.length) {
           setBalls(prev => {
@@ -62,13 +62,13 @@ export default function App() {
   useEffect(() => {
     const fetchAll = async () => {
       const [pr, ch] = await Promise.all([
-        fetch(`http://localhost:4000/api/matches/demo/predictions`).then(r => r.json()),
-        fetch(`http://localhost:4000/api/matches/demo/chat`).then(r => r.json())
+        fetch(`https://krikbuzz-live-synb.onrender.com/api/matches/demo/predictions`).then(r => r.json()),
+        fetch(`https://krikbuzz-live-synb.onrender.com/api/matches/demo/chat`).then(r => r.json())
       ]);
       setPredictions(pr); setChats(ch);
-      const lb = await fetch(`http://localhost:4000/api/matches/demo/leaderboard`).then(r => r.json());
+      const lb = await fetch(`https://krikbuzz-live-synb.onrender.com/api/matches/demo/leaderboard`).then(r => r.json());
       setBoard(lb);
-      const st = await fetch(`http://localhost:4000/api/admin/stats`).then(r => r.json());
+      const st = await fetch(`https://krikbuzz-live-synb.onrender.com/api/admin/stats`).then(r => r.json());
       setStats(st);
     };
     fetchAll();
@@ -78,7 +78,7 @@ export default function App() {
 
   const submitPred = async () => {
     if (!predText.trim()) return;
-    await fetch(`http://localhost:4000/api/matches/demo/predict`, {
+    await fetch(`https://krikbuzz-live-synb.onrender.com/api/matches/demo/predict`, {
       method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ user: userName, prediction: predText })
     });
@@ -87,7 +87,7 @@ export default function App() {
 
   const sendChat = async () => {
     if (!chatText.trim()) return;
-    await fetch(`http://localhost:4000/api/matches/demo/chat`, {
+    await fetch(`https://krikbuzz-live-synb.onrender.com/api/matches/demo/chat`, {
       method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ user: userName, message: chatText })
     });
