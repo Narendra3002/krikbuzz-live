@@ -93,7 +93,15 @@ app.get("/api/health", (req, res) => {
 });
 
 app.get("/api/matches/demo", (req, res) => {
-  res.json({ id: "demo", team1: "MI", team2: "CSK", ...score(), balls: db.balls });
+  const s = score();
+  res.json({
+    id: "demo", matchId: "demo", team1: "MI", team2: "CSK",
+    runs: s.runs, wickets: s.wickets, overs: s.overs,
+    totalRuns: s.runs, totalWickets: s.wickets,
+    score: s, // <-- frontend reads data.score.runs
+    balls: db.balls,
+    lastBall: db.balls[db.balls.length-1] || null
+  });
 });
 
 app.get("/api/matches/demo/balls", (req, res) => {
@@ -195,5 +203,8 @@ app.post("/api/matches/demo/next-ball", async (req, res) => {
   save();
   res.json({ ball: nb, ...score() });
 });
-
+app.get("/api/admin/stats", (req,res)=>{
+  const s = score();
+  res.json({ totalBalls: db.balls.length, totalChats: db.chats.length, totalPredictions: db.predictions.length, score: s, runs: s.runs, wickets: s.wickets, overs: s.overs });
+});
 app.listen(PORT, () => console.log(`Server on ${PORT} | Groq: ${GROQ_KEY ? "enabled" : "MISSING"}`));
