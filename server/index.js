@@ -1,125 +1,186 @@
 import dotenv from "dotenv"; dotenv.config();
-import express from "express"; import cors from "cors"; import fs from "fs"; import path from "path"; import http from "http";
+import express from "express"; import cors from "cors"; import fs from "fs"; import path from "path"; import http from "http"; import crypto from "crypto";
 import { WebSocketServer } from "ws"; import { fileURLToPath } from "url";
 const __filename=fileURLToPath(import.meta.url); const __dirname=path.dirname(__filename);
 const app=express(); app.use(cors()); app.use(express.json());
-const PORT=process.env.PORT||10000; const GROQ_KEY=process.env.GROQ_API_KEY; const GROQ_MODEL="openai/gpt-oss-20b";
+const PORT=process.env.PORT||10000; const GROQ_KEY=process.env.GROQ_API_KEY;
+const SECRET=process.env.AUTH_SECRET||"krikbuzz-secret-change-me";
 const DB_FILE=path.join(__dirname,"data.json"); let groqDisabledUntil=0;
-
 const TEAMS={
   IND:{name:"India",short:"IND",players:["Rohit Sharma","Shubman Gill","Virat Kohli","Suryakumar Yadav","Rishabh Pant","Hardik Pandya","Ravindra Jadeja","Axar Patel","Kuldeep Yadav","Jasprit Bumrah","Mohammed Siraj"],bowlers:["Jasprit Bumrah","Mohammed Siraj","Hardik Pandya","Ravindra Jadeja","Kuldeep Yadav","Axar Patel"]},
   AUS:{name:"Australia",short:"AUS",players:["Travis Head","Mitchell Marsh","Steve Smith","Marnus Labuschagne","Glenn Maxwell","Marcus Stoinis","Alex Carey","Pat Cummins","Mitchell Starc","Adam Zampa","Josh Hazlewood"],bowlers:["Mitchell Starc","Josh Hazlewood","Pat Cummins","Adam Zampa","Glenn Maxwell","Marcus Stoinis"]}
 };
-function freshState(){return{innings:1,battingTeam:"IND",bowlingTeam:"AUS",strikerIdx:0,nonStrikerIdx:1,nextBatsmanIdx:2,target:null,firstInningsTotal:null,status:"live",result:"",breakTicks:0};}
+function freshState(matchNo=1,seqCounter=0){return{matchNo,seqCounter,innings:1,battingTeam:"IND",bowlingTeam:"AUS",strikerIdx:0,nonStrikerIdx:1,nextBatsmanIdx:2,target:null,firstInningsTotal:null,status:"live",result:"",breakTicks:0};}
+function hashPw(pw){const salt=crypto.randomBytes(8).toString("hex");return salt+":"+crypto.createHash("sha256").update(salt+pw).digest("hex");}
+function checkPw(pw,stored){if(!stored.includes(":"))return pw===stored;const[salt,h]=stored.split(":");return crypto.createHash("sha256").update(salt+pw).digest("hex")===h;}
 
 let db={users:[],chats:[],predictions:[],balls:[],state:freshState()};
 if(fs.existsSync(DB_FILE)){try{db=JSON.parse(fs.readFileSync(DB_FILE,"utf8"))||{};}catch{}}
 db.users=db.users||[];db.chats=db.chats||[];db.predictions=db.predictions||[];db.balls=db.balls||[];
-// auto-clear old-format balls (no team fields) so no sync mistakes
-if(db.balls.length && !db.balls[0].battingTeam){db.balls=[];db.predictions=[];db.chats=[];db.state=freshState();}
+if(db.balls.length&&!db.balls[0].battingTeam){db.balls=[];db.predictions=[];db.chats=[];db.state=freshState();}
 db.state=db.state||freshState();
-if(!db.users.find(u=>u.email==="admin@test.com"))db.users.push({id:1,name:"Admin",email:"admin@test.com",password:"admin123",role:"admin"});
+db.state.matchNo=db.state.matchNo||1;
+db.state.seqCounter=db.state.seqCounter||(db.balls.length?Math.max(...db.balls.map(b=>b.seq||0)):0);
+db.balls.forEach(b=>{b.matchNo=b.matchNo||db.state.matchNo;});
+db.predictions.forEach(p=>{p.matchNo=p.matchNo||db.state.matchNo;});
+db.users.forEach(u=>{if(u.role==="user")u.role="fan";if(u.password&&!u.password.includes(":"))u.password=hashPw(u.password);});
+if(!db.users.find(u=>u.email==="admin@test.com"))db.users.push({id:1,name:"Admin",email:"admin@test.com",password:hashPw("admin123"),role:"admin"});
 function save(){try{fs.writeFileSync(DB_FILE,JSON.stringify(db,null,2));}catch{}}
-function inningsBalls(inn){return db.balls.filter(b=>b.innings===inn);}
-function inningsScore(inn){const bs=inningsBalls(inn);return{runs:bs.reduce((s,b)=>s+b.runs,0),wickets:bs.filter(b=>b.isWicket).length,balls:bs.length};}
-function score(){const l=db.balls[db.balls.length-1];const s=inningsScore(db.state.innings);return{runs:s.runs,wickets:s.wickets,totalRuns:s.runs,totalWickets:s.wickets,overs:l?`${l.over}.${l.ballInOver}`:"0.0",innings:db.state.innings,battingTeam:db.state.battingTeam,bowlingTeam:db.state.bowlingTeam,target:db.state.target,status:db.state.status,result:db.state.result};}
+function curBalls(){return db.balls.filter(b=>b.matchNo===db.state.matchNo);}
+function inningsBalls(inn){return curBalls().filter(b=>b.innings===inn);}
+function inningsScore(inn){const bs=inningsBalls(inn);return{runs:bs.reduce((s,b)=>s+b.runs,0),wickets:bs.filter(b=>b.isWicket).length};}
+function score(){const bs=curBalls();const l=bs[bs.length-1];const s=inningsScore(db.state.innings);return{runs:s.runs,wickets:s.wickets,totalRuns:s.runs,totalWickets:s.wickets,overs:l&&l.innings===db.state.innings?`${l.over}.${l.ballInOver}`:"0.0",innings:db.state.innings,battingTeam:db.state.battingTeam,bowlingTeam:db.state.bowlingTeam,target:db.state.target,status:db.state.status,result:db.state.result,matchNo:db.state.matchNo};}
 function bucketOf(r){return r<=5?"0-5":r<=10?"6-10":"11+";}
-function scorePredictions(){let changed=false;for(const p of db.predictions){if(p.scored)continue;const ob=db.balls.filter(b=>b.innings===p.innings&&b.over===p.over);if(ob.length<6)continue;const overRuns=ob.reduce((s,b)=>s+b.runs,0);const actual=bucketOf(overRuns);const order=["0-5","6-10","11+"];const diff=Math.abs(order.indexOf(actual)-order.indexOf(p.bucket));p.points=diff===0?10:diff===1?3:0;p.actualRuns=overRuns;p.actualBucket=actual;p.scored=true;changed=true;}if(changed)save();}
-scorePredictions(); save();
+function scorePredictions(){let changed=false;for(const p of db.predictions){if(p.scored||p.matchNo!==db.state.matchNo)continue;const ob=inningsBalls(p.innings).filter(b=>b.over===p.over);if(ob.length<6)continue;const overRuns=ob.reduce((s,b)=>s+b.runs,0);const actual=bucketOf(overRuns);const order=["0-5","6-10","11+"];const diff=Math.abs(order.indexOf(actual)-order.indexOf(p.bucket));p.points=diff===0?10:diff===1?3:0;p.actualRuns=overRuns;p.actualBucket=actual;p.scored=true;changed=true;}if(changed)save();}
+scorePredictions();save();
 
-async function groqChat(messages){if(!GROQ_KEY||Date.now()<groqDisabledUntil)return null;try{const r=await fetch("https://api.groq.com/openai/v1/chat/completions",{method:"POST",headers:{"Authorization":`Bearer ${GROQ_KEY}`,"Content-Type":"application/json"},body:JSON.stringify({model:GROQ_MODEL,messages,temperature:0.3,max_tokens:300})});const j=await r.json();if(j?.error){console.log("GROQ ERROR:",j.error.message);if(String(j.error.message).toLowerCase().includes("rate limit"))groqDisabledUntil=Date.now()+15*60*1000;return null;}return j?.choices?.[0]?.message?.content?.trim()||null;}catch(e){console.log("GROQ FETCH ERROR:",e.message);return null;}}
+async function groqChat(messages,model="openai/gpt-oss-20b",maxTokens=300){
+  if(!GROQ_KEY||Date.now()<groqDisabledUntil)return null;
+  try{
+    const r=await fetch("https://api.groq.com/openai/v1/chat/completions",{method:"POST",headers:{"Authorization":`Bearer ${GROQ_KEY}`,"Content-Type":"application/json"},body:JSON.stringify({model,messages,temperature:0.3,max_tokens:maxTokens})});
+    const j=await r.json();
+    if(j?.error){console.log("GROQ ERROR:",j.error.message);if(String(j.error.message).toLowerCase().includes("rate limit"))groqDisabledUntil=Date.now()+5*60*1000;return null;}
+    return j?.choices?.[0]?.message?.content?.trim()||null;
+  }catch(e){console.log("GROQ FETCH ERROR:",e.message);return null;}
+}
 function templateCommentary(runs,isWicket){if(isWicket)return["Bowled! Big moment!","Edged and taken! Huge wicket.","Clean bowled! Stumps shattered."][Math.floor(Math.random()*3)];if(runs===6)return["Launched over long-on, SIX!","Picked up over fine leg, SIX!","Massive hit, into the stands!"][Math.floor(Math.random()*3)];if(runs===4)return["Crashed away for four!","Beautiful cover drive, four!","Short and punished, four!"][Math.floor(Math.random()*3)];if(runs===0)return["Dot ball, good pressure.","Beaten outside off.","Good length, no run."][Math.floor(Math.random()*3)];return[`Worked away for ${runs} run(s).`,`Pushed to long-on, ${runs} run(s).`,`Tucked away, ${runs} run(s).`][Math.floor(Math.random()*3)];}
+// AI commentary: async, never blocks ball broadcast
+async function aiCommentary(ball){
+  const line=await groqChat([
+    {role:"system",content:"Cricket commentator. One short line only, max 15 words. Use ONLY given ball data. Never invent score, player or shot not given."},
+    {role:"user",content:`Innings ${ball.innings}, over ${ball.over}.${ball.ballInOver}, ${ball.bowler} to ${ball.batsman}, ${ball.isWicket?"WICKET":ball.runs+" run(s)"}, ${ball.battingTeam} ${ball.totalRuns}/${ball.totalWickets}`}
+  ],"llama-3.1-8b-instant",40);
+  if(line){ball.commentary=line.replace(/^"|"$/g,"");save();broadcast({type:"commentary",seq:ball.seq,commentary:ball.commentary});}
+}
 
-function makeToken(u){return Buffer.from(`${u.id}:${u.email}`).toString("base64");}
-function getUserFromToken(req){const t=(req.headers.authorization||"").replace("Bearer ","");if(!t)return null;try{const[id,email]=Buffer.from(t,"base64").toString().split(":");return db.users.find(u=>String(u.id)===id&&u.email===email)||null;}catch{return null;}}
-app.post("/api/auth/signup",(req,res)=>{const{email,password,name}=req.body||{};if(!email||!password||!name)return res.status(400).json({error:"all fields required"});if(db.users.find(u=>u.email===email))return res.status(400).json({error:"user exists, login"});const user={id:Date.now(),name,email,password,role:"user"};db.users.push(user);save();res.json({token:makeToken(user),user:{name:user.name,email:user.email,role:user.role}});});
-app.post("/api/auth/login",(req,res)=>{const{email,password}=req.body||{};const user=db.users.find(u=>u.email===email&&u.password===password);if(!user)return res.status(401).json({error:"invalid email/password"});res.json({token:makeToken(user),user:{name:user.name,email:user.email,role:user.role}});});
+function makeToken(u){const payload=Buffer.from(JSON.stringify({id:u.id,email:u.email,role:u.role})).toString("base64url");const sig=crypto.createHmac("sha256",SECRET).update(payload).digest("base64url");return payload+"."+sig;}
+function getUserFromToken(req){const t=(req.headers.authorization||"").replace("Bearer ","");if(!t||!t.includes("."))return null;const[payload,sig]=t.split(".");const expected=crypto.createHmac("sha256",SECRET).update(payload).digest("base64url");if(sig!==expected)return null;try{const data=JSON.parse(Buffer.from(payload,"base64url").toString());return db.users.find(u=>u.id===data.id&&u.email===data.email)||null;}catch{return null;}}
+app.post("/api/auth/signup",(req,res)=>{const{email,password,name}=req.body||{};if(!email||!password||!name)return res.status(400).json({error:"all fields required"});if(db.users.find(u=>u.email===email))return res.status(400).json({error:"user exists, login"});const user={id:Date.now(),name,email,password:hashPw(password),role:"fan"};db.users.push(user);save();res.json({token:makeToken(user),user:{name:user.name,email:user.email,role:user.role}});});
+app.post("/api/auth/login",(req,res)=>{const{email,password}=req.body||{};const user=db.users.find(u=>u.email===email);if(!user||!checkPw(password||"",user.password))return res.status(401).json({error:"invalid email/password"});res.json({token:makeToken(user),user:{name:user.name,email:user.email,role:user.role}});});
 
-app.get("/api/health",(req,res)=>res.json({status:"ok",ai:GROQ_KEY?"groq-enabled":"groq-missing",score:score(),state:db.state,teams:TEAMS}));
-app.get("/api/matches/demo",(req,res)=>res.json({id:"demo",format:"T20",team1:"IND",team2:"AUS",teams:TEAMS,state:db.state,score:score(),balls:db.balls}));
-app.get("/api/matches/demo/balls",(req,res)=>{const since=parseInt(req.query.since||"0");res.json({balls:db.balls.filter(b=>b.seq>since),state:db.state,teams:TEAMS,...score(),score:score()});});
-app.post("/api/matches/demo/ask",async(req,res)=>{const question=(req.body?.question||"").trim();if(!question)return res.status(400).json({error:"question required"});const s=score();const ballsText=db.balls.slice(-40).map(b=>`Inn${b.innings} ${b.battingTeam} Over ${b.over}.${b.ballInOver}: ${b.batsman} vs ${b.bowler} - ${b.runs} run(s) ${b.isWicket?"WICKET":""} - ${b.commentary}`).join("\n");const a=await groqChat([{role:"system",content:`Cricket analyst. IND vs AUS T20. Current: ${s.battingTeam} ${s.runs}/${s.wickets} innings ${s.innings} target ${s.target||"none"} status ${s.status} ${s.result}\nBalls:\n${ballsText}\nAnswer ONLY from balls. Never invent. If future/tomorrow, say exactly: "I don't have that data — I only answer from live balls so far." Under 60 words.`},{role:"user",content:question}]);res.json({answer:a||`${s.battingTeam} are ${s.runs}/${s.wickets} in innings ${s.innings}.`});});
+app.get("/api/health",(req,res)=>res.json({status:"ok",ai:GROQ_KEY?"groq-enabled":"groq-missing",score:score()}));
+app.get("/api/matches",(req,res)=>res.json([{id:"demo",format:"T20",team1:"IND",team2:"AUS",teams:TEAMS,state:db.state,score:score()}]));
+app.get("/api/matches/demo",(req,res)=>res.json({id:"demo",format:"T20",team1:"IND",team2:"AUS",teams:TEAMS,state:db.state,score:score(),balls:curBalls()}));
+app.get("/api/matches/:id/balls",(req,res)=>{if(req.params.id!=="demo")return res.status(404).json({error:"match not found"});const since=parseInt(req.query.since||"0");res.json({balls:db.balls.filter(b=>b.seq>since),state:db.state,teams:TEAMS,...score(),score:score()});});
+app.post("/api/matches/demo/ask",async(req,res)=>{
+  const question=(req.body?.question||"").trim();if(!question)return res.status(400).json({error:"question required"});
+  const s=score();const ballsText=curBalls().slice(-60).map(b=>`Inn${b.innings} ${b.battingTeam} Over ${b.over}.${b.ballInOver}: ${b.batsman} vs ${b.bowler} - ${b.runs} run(s) ${b.isWicket?"WICKET":""}`).join("\n");
+  const a=await groqChat([
+    {role:"system",content:`You answer questions about THIS IND vs AUS T20 match only, from stored data below. Current: ${s.battingTeam} ${s.runs}/${s.wickets} innings ${s.innings} overs ${s.overs} target ${s.target||"none"} status ${s.status} ${s.result}\nBalls:\n${ballsText}\nRules: Never invent a number or player not in data. For who is winning/ahead/best in this match, give grounded analysis from score, wickets, overs, target. For general knowledge, casual chat like how are you, future/tomorrow/other matches, reply exactly: "I can only answer from this match data so far. Ask me the score, top scorer, or who is ahead." Under 60 words.`},
+    {role:"user",content:question}
+  ]);
+  res.json({answer:a||`${s.battingTeam} are ${s.runs}/${s.wickets} in innings ${s.innings}.`});
+});
 
 const BLOCK=["stupid","idiot","fuck","bitch","bastard","kill yourself"];
+const chatHits=new Map();
 app.get("/api/matches/demo/chat",(req,res)=>res.json(db.chats.slice(-50)));
-app.post("/api/matches/demo/chat",async(req,res)=>{const message=(req.body?.message||req.body?.text||"").trim();const user=(req.body?.user||"Fan").trim().slice(0,20);if(!message)return res.status(400).json({error:"message required"});if(BLOCK.some(w=>message.toLowerCase().includes(w)))return res.status(422).json({error:"blocked"});const mod=await groqChat([{role:"system",content:"Moderator. Reply ONLY ALLOW or BLOCK. BLOCK if insult, abuse, hate, harassment, sexual, personal attack. Otherwise ALLOW."},{role:"user",content:message}]);if(mod&&mod.toUpperCase().includes("BLOCK"))return res.status(422).json({error:"blocked by AI moderator"});const msg={id:Date.now(),user,message,text:message,time:new Date().toISOString()};db.chats.push(msg);save();broadcast({type:"chat",chat:msg});res.json({ok:true,message:msg});});
+app.post("/api/matches/demo/chat",async(req,res)=>{
+  const message=(req.body?.text||req.body?.message||"").trim();const user=(req.body?.user||"Fan").trim().slice(0,20);
+  if(!message)return res.status(400).json({error:"message required"});
+  const key=user+":"+(req.ip||"");const now=Date.now();
+  const hits=(chatHits.get(key)||[]).filter(t=>now-t<10000);
+  if(hits.length>=5)return res.status(429).json({error:"rate limit: 5 messages per 10 seconds"});
+  hits.push(now);chatHits.set(key,hits);
+  if(BLOCK.some(w=>message.toLowerCase().includes(w)))return res.status(422).json({error:"blocked"});
+  const mod=await groqChat([{role:"system",content:"Moderator. Reply ONLY ALLOW or BLOCK. BLOCK if insult, abuse, hate, harassment, sexual, personal attack. Otherwise ALLOW."},{role:"user",content:message}],"llama-3.1-8b-instant",10);
+  if(mod&&mod.toUpperCase().includes("BLOCK"))return res.status(422).json({error:"blocked by AI moderator"});
+  const msg={id:Date.now()+Math.random(),user,message,text:message,time:new Date().toISOString()};
+  db.chats.push(msg);save();broadcast({type:"chat",chat:msg});res.json({ok:true,message:msg});
+});
 
 function expectedPrediction(){
   if(db.state.status==="finished")return null;
   if(db.state.status==="innings_break")return{innings:2,over:0};
   const bs=inningsBalls(db.state.innings);
   if(!bs.length)return{innings:db.state.innings,over:0};
-  const last=bs[bs.length-1];
-  return{innings:db.state.innings,over:last.over+1};
+  return{innings:db.state.innings,over:bs[bs.length-1].over+1};
 }
-app.get("/api/matches/demo/predictions",(req,res)=>{scorePredictions();res.json(db.predictions.slice(-50));});
-app.get("/api/matches/demo/predict",(req,res)=>{scorePredictions();res.json(db.predictions.slice(-50));});
+app.get("/api/matches/demo/predictions",(req,res)=>{scorePredictions();res.json(db.predictions.filter(p=>p.matchNo===db.state.matchNo).slice(-50));});
+app.get("/api/matches/demo/predict",(req,res)=>{scorePredictions();res.json(db.predictions.filter(p=>p.matchNo===db.state.matchNo).slice(-50));});
 function addPrediction(req,res){
-  const userObj=getUserFromToken(req);const userName=userObj?userObj.name:(req.body?.user||"Guest");
+  const userObj=getUserFromToken(req);if(!userObj)return res.status(401).json({error:"login required"});
   const{innings,over,bucket,prediction}=req.body||{};
   if(bucket===undefined&&prediction===undefined)return res.status(400).json({error:"bucket required"});
-  const exp=expectedPrediction();
-  if(!exp)return res.status(400).json({error:"Match finished"});
+  const exp=expectedPrediction();if(!exp)return res.status(400).json({error:"Match finished, next match starting soon"});
   const b=bucket||String(prediction);const o=Number(over);const inn=Number(innings||exp.innings);
+  if(!["0-5","6-10","11+"].includes(b))return res.status(400).json({error:"bucket must be 0-5, 6-10 or 11+"});
   if(inn!==exp.innings||o!==exp.over)return res.status(400).json({error:`Predict Innings ${exp.innings} Over ${exp.over} (${exp.over}.1-${exp.over}.6) only`});
-  if(db.predictions.some(p=>p.user===userName&&p.over===o&&p.innings===inn))return res.status(400).json({error:`Already predicted Over ${o}`});
-  const p={id:Date.now(),user:userName,innings:inn,over:o,bucket:b,prediction:`Inn ${inn} Over ${o}: ${b}`,scored:false,points:0,time:new Date().toISOString()};
-  db.predictions.push(p);save();scorePredictions();res.json({ok:true,prediction:p});
+  if(db.predictions.some(p=>p.matchNo===db.state.matchNo&&p.user===userObj.name&&p.over===o&&p.innings===inn))return res.status(400).json({error:`Already predicted Over ${o}`});
+  const p={id:Date.now()+Math.random(),matchNo:db.state.matchNo,user:userObj.name,innings:inn,over:o,bucket:b,prediction:`Inn ${inn} Over ${o}: ${b}`,scored:false,points:0,time:new Date().toISOString()};
+  db.predictions.push(p);save();res.json({ok:true,prediction:p});
 }
 app.post("/api/matches/demo/predictions",addPrediction);
 app.post("/api/matches/demo/predict",addPrediction);
-app.get("/api/matches/demo/leaderboard",(req,res)=>{scorePredictions();const map={};for(const p of db.predictions){map[p.user]=map[p.user]||{user:p.user,points:0,predictions:0};map[p.user].predictions+=1;if(p.scored)map[p.user].points+=p.points;}res.json(Object.values(map).sort((a,b)=>b.points-a.points).slice(0,10));});
+app.get("/api/matches/demo/leaderboard",(req,res)=>{scorePredictions();const map={};for(const p of db.predictions.filter(p=>p.matchNo===db.state.matchNo)){map[p.user]=map[p.user]||{user:p.user,points:0,predictions:0};map[p.user].predictions+=1;if(p.scored)map[p.user].points+=p.points;}res.json(Object.values(map).sort((a,b)=>b.points-a.points).slice(0,10));});
 app.get("/api/admin/stats",(req,res)=>res.json({totalUsers:db.users.length,totalPredictions:db.predictions.length,totalChats:db.chats.length,totalBalls:db.balls.length,...score()}));
-app.post("/api/admin/reset/demo",(req,res)=>{const u=getUserFromToken(req);if(!u||u.role!=="admin")return res.status(403).json({error:"admin only"});db.balls=[];db.chats=[];db.predictions=[];db.state=freshState();save();broadcast({type:"reset"});res.json({ok:true});});
+function requireAdmin(req,res){const u=getUserFromToken(req);if(!u||u.role!=="admin"){res.status(403).json({error:"admin only"});return null;}return u;}
+app.post("/api/admin/reset/demo",(req,res)=>{if(!requireAdmin(req,res))return;const seq=db.state.seqCounter;db.balls=[];db.chats=[];db.predictions=[];db.state=freshState(1,seq);save();broadcast({type:"reset"});res.json({ok:true});});
+app.post("/api/matches/:id/simulate",(req,res)=>{if(req.params.id!=="demo")return res.status(404).json({error:"match not found"});if(!requireAdmin(req,res))return;const ball=simulateBall();res.json({ok:true,ball,score:score()});});
 
 const server=http.createServer(app);const wss=new WebSocketServer({server});let clients=new Set();
 function broadcast(obj){const s=JSON.stringify(obj);for(const ws of clients){try{if(ws.readyState===1)ws.send(s);}catch{}}}
-wss.on("connection",(ws)=>{clients.add(ws);ws.send(JSON.stringify({type:"init",balls:db.balls,state:db.state,score:score()}));const last=db.balls[db.balls.length-1];if(last)ws.send(JSON.stringify({type:"ball",...last}));ws.on("close",()=>clients.delete(ws));});
+wss.on("connection",(ws,req)=>{
+  clients.add(ws);
+  const url=new URL(req.url,"http://localhost");
+  const since=parseInt(url.searchParams.get("since")||"0");
+  ws.send(JSON.stringify({type:"init",state:db.state,score:score()}));
+  // reconnect replay: every missed ball, in order, before live balls
+  for(const b of db.balls.filter(b=>b.seq>since))ws.send(JSON.stringify({type:"ball",...b}));
+  ws.on("close",()=>clients.delete(ws));
+});
 
-setInterval(()=>{
+function simulateBall(){
   const st=db.state;
-  if(st.status==="finished")return;
+  if(st.status==="finished"){
+    st.breakTicks--;
+    if(st.breakTicks<=0){const seq=st.seqCounter;db.state=freshState(st.matchNo+1,seq);save();broadcast({type:"reset",matchNo:db.state.matchNo});}
+    else{save();broadcast({type:"state",state:st});}
+    return null;
+  }
   if(st.status==="innings_break"){
     st.breakTicks--;
     if(st.breakTicks<=0){st.innings=2;st.battingTeam="AUS";st.bowlingTeam="IND";st.strikerIdx=0;st.nonStrikerIdx=1;st.nextBatsmanIdx=2;st.status="live";}
-    save();broadcast({type:"state",state:st});return;
+    save();broadcast({type:"state",state:st});return null;
   }
   const bs=inningsBalls(st.innings);const last=bs[bs.length-1];
   let over=last?last.over:0;let ballInOver=last?last.ballInOver+1:1;
   if(ballInOver>6){over++;ballInOver=1;}
-  if(over>19)return;
+  if(over>19)return null;
   const batting=TEAMS[st.battingTeam];const bowling=TEAMS[st.bowlingTeam];
   const striker=batting.players[st.strikerIdx];const nonStriker=batting.players[st.nonStrikerIdx];
   const bowler=bowling.bowlers[over%bowling.bowlers.length];
   const isWicket=Math.random()<0.045;
   const runs=isWicket?0:[0,1,1,1,2,4,0,1,6,1][Math.floor(Math.random()*10)];
-  const commentary=templateCommentary(runs,isWicket);
   const before=inningsScore(st.innings);
   const totalRuns=before.runs+runs;const totalWickets=before.wickets+(isWicket?1:0);
-  // update striker / next batsman
   let displayStriker=striker,displayNonStriker=nonStriker;
   if(isWicket){
-    if(totalWickets<10 && st.nextBatsmanIdx<11){st.strikerIdx=st.nextBatsmanIdx;st.nextBatsmanIdx++;displayStriker=batting.players[st.strikerIdx];}
+    if(totalWickets<10&&st.nextBatsmanIdx<11){st.strikerIdx=st.nextBatsmanIdx;st.nextBatsmanIdx++;displayStriker=batting.players[st.strikerIdx];}
   }else if(runs%2===1){
     [st.strikerIdx,st.nonStrikerIdx]=[st.nonStrikerIdx,st.strikerIdx];
     displayStriker=batting.players[st.strikerIdx];displayNonStriker=batting.players[st.nonStrikerIdx];
   }
-  if(ballInOver===6 && totalWickets<10){
+  if(ballInOver===6&&totalWickets<10){
     [st.strikerIdx,st.nonStrikerIdx]=[st.nonStrikerIdx,st.strikerIdx];
     displayStriker=batting.players[st.strikerIdx];displayNonStriker=batting.players[st.nonStrikerIdx];
   }
   const inningsEnded=totalWickets>=10||(over===19&&ballInOver===6);
   let nextInnings=st.innings,nextOver=over+1,status="live",result="";
-  if(st.innings===2 && st.target && totalRuns>=st.target){
-    status="finished";result=`Australia won by ${10-totalWickets} wickets`;
-  }else if(inningsEnded && st.innings===1){
-    st.firstInningsTotal=totalRuns;st.target=totalRuns+1;status="innings_break";st.breakTicks=2;nextInnings=2;nextOver=0;
-  }else if(inningsEnded && st.innings===2){
-    status="finished";
+  if(st.innings===2&&st.target&&totalRuns>=st.target){
+    status="finished";result=`Australia won by ${10-totalWickets} wickets`;st.breakTicks=5;
+  }else if(inningsEnded&&st.innings===1){
+    st.firstInningsTotal=totalRuns;st.target=totalRuns+1;status="innings_break";st.breakTicks=3;nextInnings=2;nextOver=0;
+  }else if(inningsEnded&&st.innings===2){
+    status="finished";st.breakTicks=5;
     result=totalRuns===st.firstInningsTotal?"Match tied":`India won by ${st.firstInningsTotal-totalRuns} runs`;
   }
-  st.status=status;st.result=result;
-  const nb={seq:db.balls.length?Math.max(...db.balls.map(b=>b.seq||0))+1:1,innings:st.innings,over,ballInOver,ball:ballInOver,runs,isWicket,wicket:isWicket,batsman:striker,batter:striker,nonStriker,displayStriker,displayNonStriker,bowler,battingTeam:st.battingTeam,bowlingTeam:st.bowlingTeam,commentary,totalRuns,totalWickets,target:st.target,status,result,nextInnings,nextOver,format:"T20"};
-  db.balls.push(nb);save();scorePredictions();broadcast({type:"ball",...nb});
-},8000);
+  st.status=status;st.result=result;st.seqCounter++;
+  const nb={seq:st.seqCounter,matchNo:st.matchNo,innings:st.innings,over,ballInOver,ball:ballInOver,runs,isWicket,wicket:isWicket,batsman:striker,batter:striker,nonStriker,displayStriker,displayNonStriker,bowler,battingTeam:st.battingTeam,bowlingTeam:st.bowlingTeam,commentary:templateCommentary(runs,isWicket),totalRuns,totalWickets,target:st.target,status,result,nextInnings,nextOver,format:"T20"};
+  db.balls.push(nb);save();scorePredictions();
+  broadcast({type:"ball",...nb}); // instant, AI never blocks feed
+  aiCommentary(nb); // async Groq update after
+  return nb;
+}
+setInterval(simulateBall,3000);
 server.listen(PORT,()=>console.log(`Server on ${PORT} | Groq: ${GROQ_KEY?"enabled":"MISSING"}`));
