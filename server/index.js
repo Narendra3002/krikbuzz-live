@@ -21,21 +21,33 @@ const DB_FILE = path.join(__dirname, "data.json");
 
 // ---------- DB ----------
 let db = { users: [], chats: [], predictions: [], balls: [] };
-if (fs.existsSync(DB_FILE)) { try { db = JSON.parse(fs.readFileSync(DB_FILE, "utf8")); } catch {} }
-// MIGRATE old balls -> new frontend fields
-db.balls = (db.balls || []).map((b, i) => ({
-  ...b,
-  ballInOver: b.ballInOver ?? b.ball ?? ((i % 6) + 1),
-  ball: b.ballInOver ?? b.ball ?? ((i % 6) + 1),
-  batsman: b.batsman || b.batter || "Batsman",
-  isWicket: b.isWicket ?? b.wicket ?? false,
-  innings: b.innings || 1,
-}));
-rebuildTotals?.();
-if (!db.chats) db.chats = [];
-if (!db.predictions) db.predictions = [];
-if (!db.balls) db.balls = [];
-// seed admin
+if (fs.existsSync(DB_FILE)) { try { db = JSON.parse(fs.readFileSync(DB_FILE, "utf8")) || {}; } catch {} }
+
+// 1. defaults FIRST - this was missing for users
+db.users = db.users || [];
+db.chats = db.chats || [];
+db.predictions = db.predictions || [];
+db.balls = db.balls || [];
+
+// 2. migration SECOND
+db.balls = db.balls.map((b, i) => {
+  const ballInOver = b.ballInOver ?? b.ball ?? ((i % 6) + 1);
+  return {
+    ...b,
+    seq: b.seq ?? (i + 1),
+    over: b.over ?? Math.floor(i / 6),
+    ballInOver,
+    ball: ballInOver,
+    batsman: b.batsman || b.batter || "Batsman",
+    batter: b.batter || b.batsman || "Batsman",
+    isWicket: b.isWicket ?? b.wicket ?? false,
+    wicket: b.wicket ?? b.isWicket ?? false,
+    innings: b.innings || 1,
+    runs: b.runs || 0,
+  };
+});
+
+// 3. admin seed LAST
 if (!db.users.find(u=>u.email==="admin@test.com")) db.users.push({ id:1, name:"Admin", email:"admin@test.com", password:"admin123", role:"admin" });
 function save(){ try{ fs.writeFileSync(DB_FILE, JSON.stringify(db,null,2)); }catch{} }
 
@@ -82,7 +94,7 @@ if(!db.balls.length){
     wicket:isWicket, ball:ballInOver, totalRuns:0, totalWickets:0
   }));
   rebuildTotals(); save();
-} else rebuildTotals();
+} else { rebuildTotals(); save(); }
 
 function score(){ const l=db.balls[db.balls.length-1]; return { runs:l?l.totalRuns:0, wickets:l?l.totalWickets:0, overs:l?`${l.over}.${l.ballInOver}`:"0.0", totalRuns:l?l.totalRuns:0, totalWickets:l?l.totalWickets:0 }; }
 
@@ -97,7 +109,7 @@ async function groqChat(messages){
   }catch(e){ console.log("GROQ FETCH ERROR:",e.message); return null; }
 }
 
-// ---------- Auth (simple, matches frontend) ----------
+// ---------- Auth ----------
 function makeToken(user){ return Buffer.from(`${user.id}:${user.email}`).toString("base64"); }
 function getUserFromToken(req){
   const h=req.headers.authorization||""; const t=h.replace("Bearer ","");
@@ -137,7 +149,7 @@ app.post("/api/matches/demo/ask", async (req,res)=>{
   return res.json({answer:`Current score is ${s.runs}/${s.wickets} in ${s.overs} overs.`});
 });
 
-// ---------- Chat - RETURNS ARRAY ----------
+// ---------- Chat ----------
 const BLOCK=["stupid","idiot","fuck","bitch","bastard","kill yourself"];
 app.get("/api/matches/demo/chat",(req,res)=>res.json(db.chats.slice(-50)));
 app.post("/api/matches/demo/chat", async (req,res)=>{
@@ -154,10 +166,10 @@ app.post("/api/matches/demo/chat", async (req,res)=>{
   res.json({ok:true,message:msg});
 });
 
-// ---------- Predictions - RETURNS ARRAY ----------
+// ---------- Predictions ----------
 app.get("/api/matches/demo/predictions",(req,res)=>res.json(db.predictions.slice(-50)));
 app.get("/api/matches/demo/predict",(req,res)=>res.json(db.predictions.slice(-50)));
-app.post("/api/matches/demo/predictions", (req,res)=>{
+function addPrediction(req,res){
   const userObj=getUserFromToken(req);
   const userName=userObj?userObj.name:(req.body?.user||"Guest");
   const {innings,over,bucket,prediction}=req.body||{};
@@ -165,23 +177,16 @@ app.post("/api/matches/demo/predictions", (req,res)=>{
   const p={id:Date.now(),user:userName,innings:innings||1,over:over??5,bucket:bucket||String(prediction),prediction:bucket||String(prediction),scored:false,points:0,time:new Date().toISOString()};
   db.predictions.push(p); save();
   res.json({ok:true,prediction:p});
-});
-// alias old path
-app.post("/api/matches/demo/predict",(req,res)=>{
-  const userObj=getUserFromToken(req);
-  const userName=userObj?userObj.name:(req.body?.user||"Guest");
-  const {innings,over,bucket,prediction}=req.body||{};
-  const p={id:Date.now(),user:userName,innings:innings||1,over:over??5,bucket:bucket||String(prediction),prediction:bucket||String(prediction),scored:false,points:0,time:new Date().toISOString()};
-  db.predictions.push(p); save(); res.json({ok:true,prediction:p});
-});
+}
+app.post("/api/matches/demo/predictions", addPrediction);
+app.post("/api/matches/demo/predict", addPrediction);
 
-// ---------- Leaderboard - RETURNS ARRAY ----------
+// ---------- Leaderboard ----------
 app.get("/api/matches/demo/leaderboard",(req,res)=>{
   const map={};
   for(const c of db.chats){ map[c.user]=map[c.user]||{user:c.user,points:0,predictions:0}; map[c.user].points+=1; }
   for(const p of db.predictions){ map[p.user]=map[p.user]||{user:p.user,points:0,predictions:0}; map[p.user].points+=10; map[p.user].predictions+=1; }
-  const board=Object.values(map).sort((a,b)=>b.points-a.points).slice(0,10);
-  res.json(board);
+  res.json(Object.values(map).sort((a,b)=>b.points-a.points).slice(0,10));
 });
 
 // ---------- Admin ----------
@@ -203,15 +208,16 @@ function broadcast(obj){ const s=JSON.stringify(obj); for(const ws of clients){ 
 wss.on("connection",(ws,req)=>{
   clients.add(ws);
   ws.send(JSON.stringify({type:"init",balls:db.balls,score:score()}));
-  // also send last ball in frontend flat shape
   const last=db.balls[db.balls.length-1];
   if(last) ws.send(JSON.stringify({type:"ball",...last}));
   ws.on("close",()=>clients.delete(ws));
 });
-// Simulate a new ball every 25s so LIVE actually moves
+
 setInterval(async ()=>{
-  const last=db.balls[db.balls.length-1]; let over=last?last.over:0, ballInOver=last?((last.ballInOver||0)+1):1;
-if(!ballInOver || isNaN(ballInOver)) ballInOver=1;
+  const last=db.balls[db.balls.length-1];
+  let over=last?(last.over||0):0;
+  let ballInOver=last?((last.ballInOver||0)+1):1;
+  if(!ballInOver || isNaN(ballInOver)) ballInOver=1;
   if(ballInOver>6){ over++; ballInOver=1; }
   const runsOptions=[0,1,1,2,4,0,1,6]; const runs=runsOptions[Math.floor(Math.random()*runsOptions.length)];
   const isWicket=Math.random()<0.12;
@@ -220,7 +226,8 @@ if(!ballInOver || isNaN(ballInOver)) ballInOver=1;
   const groqC=await groqChat([{role:"system",content:"Cricket commentator. 1 short line under 15 words."},{role:"user",content:`Over ${over}.${ballInOver}: ${batsman} ${runs} runs wicket:${isWicket}`}]);
   if(groqC) commentary=groqC;
   const prev=db.balls[db.balls.length-1];
-  const nb={seq:db.balls.length+1,innings:1,over,ballInOver,runs,isWicket,batsman,batter:batsman,bowler:"Deepak Chahar",commentary,wicket:isWicket,ball:ballInOver,totalRuns:(prev?prev.totalRuns:0)+runs,totalWickets:(prev?prev.totalWickets:0)+(isWicket?1:0)};
+  const nextSeq=db.balls.length ? Math.max(...db.balls.map(b=>b.seq||0))+1 : 1;
+  const nb={seq:nextSeq,innings:1,over,ballInOver,runs,isWicket,batsman,batter:batsman,bowler:"Deepak Chahar",commentary,wicket:isWicket,ball:ballInOver,totalRuns:(prev?prev.totalRuns:0)+runs,totalWickets:(prev?prev.totalWickets:0)+(isWicket?1:0)};
   db.balls.push(nb); save();
   broadcast({type:"ball",...nb});
 },25000);
