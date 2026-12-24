@@ -22,14 +22,11 @@ const DB_FILE = path.join(__dirname, "data.json");
 // ---------- DB ----------
 let db = { users: [], chats: [], predictions: [], balls: [] };
 if (fs.existsSync(DB_FILE)) { try { db = JSON.parse(fs.readFileSync(DB_FILE, "utf8")) || {}; } catch {} }
-
-// 1. defaults FIRST - this was missing for users
 db.users = db.users || [];
 db.chats = db.chats || [];
 db.predictions = db.predictions || [];
 db.balls = db.balls || [];
 
-// 2. migration SECOND
 db.balls = db.balls.map((b, i) => {
   const ballInOver = b.ballInOver ?? b.ball ?? ((i % 6) + 1);
   return {
@@ -47,11 +44,10 @@ db.balls = db.balls.map((b, i) => {
   };
 });
 
-// 3. admin seed LAST
 if (!db.users.find(u=>u.email==="admin@test.com")) db.users.push({ id:1, name:"Admin", email:"admin@test.com", password:"admin123", role:"admin" });
 function save(){ try{ fs.writeFileSync(DB_FILE, JSON.stringify(db,null,2)); }catch{} }
 
-// ---------- Balls with FRONTEND fields ----------
+// ---------- Balls ----------
 function rebuildTotals(){
   let tr=0, tw=0;
   for(const b of db.balls){
@@ -97,6 +93,28 @@ if(!db.balls.length){
 } else { rebuildTotals(); save(); }
 
 function score(){ const l=db.balls[db.balls.length-1]; return { runs:l?l.totalRuns:0, wickets:l?l.totalWickets:0, overs:l?`${l.over}.${l.ballInOver}`:"0.0", totalRuns:l?l.totalRuns:0, totalWickets:l?l.totalWickets:0 }; }
+
+// ---------- Prediction scoring ----------
+function bucketOf(runs){ return runs<=5 ? "0-5" : runs<=10 ? "6-10" : "11+"; }
+function scorePredictions(){
+  let changed=false;
+  for(const p of db.predictions){
+    if(p.scored) continue;
+    const overBalls = db.balls.filter(b=>(b.innings||1)===(p.innings||1) && b.over===p.over);
+    if(overBalls.length < 6) continue;
+    const overRuns = overBalls.reduce((s,b)=>s+b.runs,0);
+    const actual = bucketOf(overRuns);
+    const order = ["0-5","6-10","11+"];
+    const diff = Math.abs(order.indexOf(actual) - order.indexOf(p.bucket));
+    p.points = diff===0 ? 10 : diff===1 ? 3 : 0;
+    p.actualRuns = overRuns;
+    p.actualBucket = actual;
+    p.scored = true;
+    changed=true;
+  }
+  if(changed) save();
+}
+scorePredictions();
 
 // ---------- Groq ----------
 async function groqChat(messages){
@@ -156,8 +174,7 @@ app.post("/api/matches/demo/chat", async (req,res)=>{
   const message=(req.body?.message||req.body?.text||"").trim();
   const user=(req.body?.user||"Fan").trim().slice(0,20);
   if(!message) return res.status(400).json({error:"message required"});
-  const low=message.toLowerCase();
-  if(BLOCK.some(w=>low.includes(w))) return res.status(422).json({error:"blocked"});
+  if(BLOCK.some(w=>message.toLowerCase().includes(w))) return res.status(422).json({error:"blocked"});
   const mod=await groqChat([{role:"system",content:`Moderator. Reply ONLY ALLOW or BLOCK. BLOCK if insult, abuse, hate, harassment, sexual, personal attack. Otherwise ALLOW.`},{role:"user",content:message}]);
   if(mod && mod.toUpperCase().includes("BLOCK")) return res.status(422).json({error:"blocked by AI moderator"});
   const msg={id:Date.now(),user,message,text:message,time:new Date().toISOString()};
@@ -167,25 +184,29 @@ app.post("/api/matches/demo/chat", async (req,res)=>{
 });
 
 // ---------- Predictions ----------
-app.get("/api/matches/demo/predictions",(req,res)=>res.json(db.predictions.slice(-50)));
-app.get("/api/matches/demo/predict",(req,res)=>res.json(db.predictions.slice(-50)));
+app.get("/api/matches/demo/predictions",(req,res)=>{ scorePredictions(); res.json(db.predictions.slice(-50)); });
+app.get("/api/matches/demo/predict",(req,res)=>{ scorePredictions(); res.json(db.predictions.slice(-50)); });
 function addPrediction(req,res){
   const userObj=getUserFromToken(req);
   const userName=userObj?userObj.name:(req.body?.user||"Guest");
   const {innings,over,bucket,prediction}=req.body||{};
   if(bucket===undefined && prediction===undefined) return res.status(400).json({error:"bucket required"});
   const p={id:Date.now(),user:userName,innings:innings||1,over:over??5,bucket:bucket||String(prediction),prediction:bucket||String(prediction),scored:false,points:0,time:new Date().toISOString()};
-  db.predictions.push(p); save();
+  db.predictions.push(p); save(); scorePredictions();
   res.json({ok:true,prediction:p});
 }
 app.post("/api/matches/demo/predictions", addPrediction);
 app.post("/api/matches/demo/predict", addPrediction);
 
-// ---------- Leaderboard ----------
+// ---------- Leaderboard - only scored points ----------
 app.get("/api/matches/demo/leaderboard",(req,res)=>{
+  scorePredictions();
   const map={};
-  for(const c of db.chats){ map[c.user]=map[c.user]||{user:c.user,points:0,predictions:0}; map[c.user].points+=1; }
-  for(const p of db.predictions){ map[p.user]=map[p.user]||{user:p.user,points:0,predictions:0}; map[p.user].points+=10; map[p.user].predictions+=1; }
+  for(const p of db.predictions){
+    map[p.user]=map[p.user]||{user:p.user,points:0,predictions:0};
+    map[p.user].predictions+=1;
+    if(p.scored) map[p.user].points += p.points;
+  }
   res.json(Object.values(map).sort((a,b)=>b.points-a.points).slice(0,10));
 });
 
@@ -213,6 +234,7 @@ wss.on("connection",(ws,req)=>{
   ws.on("close",()=>clients.delete(ws));
 });
 
+// 8 seconds per ball
 setInterval(async ()=>{
   const last=db.balls[db.balls.length-1];
   let over=last?(last.over||0):0;
@@ -229,7 +251,8 @@ setInterval(async ()=>{
   const nextSeq=db.balls.length ? Math.max(...db.balls.map(b=>b.seq||0))+1 : 1;
   const nb={seq:nextSeq,innings:1,over,ballInOver,runs,isWicket,batsman,batter:batsman,bowler:"Deepak Chahar",commentary,wicket:isWicket,ball:ballInOver,totalRuns:(prev?prev.totalRuns:0)+runs,totalWickets:(prev?prev.totalWickets:0)+(isWicket?1:0)};
   db.balls.push(nb); save();
+  scorePredictions();
   broadcast({type:"ball",...nb});
-},25000);
+},8000);
 
 server.listen(PORT,()=>console.log(`Server on ${PORT} | Groq: ${GROQ_KEY?"enabled":"MISSING"}`));
