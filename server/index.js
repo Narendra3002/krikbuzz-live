@@ -22,7 +22,16 @@ const DB_FILE = path.join(__dirname, "data.json");
 // ---------- DB ----------
 let db = { users: [], chats: [], predictions: [], balls: [] };
 if (fs.existsSync(DB_FILE)) { try { db = JSON.parse(fs.readFileSync(DB_FILE, "utf8")); } catch {} }
-if (!db.users) db.users = [];
+// MIGRATE old balls -> new frontend fields
+db.balls = (db.balls || []).map((b, i) => ({
+  ...b,
+  ballInOver: b.ballInOver ?? b.ball ?? ((i % 6) + 1),
+  ball: b.ballInOver ?? b.ball ?? ((i % 6) + 1),
+  batsman: b.batsman || b.batter || "Batsman",
+  isWicket: b.isWicket ?? b.wicket ?? false,
+  innings: b.innings || 1,
+}));
+rebuildTotals?.();
 if (!db.chats) db.chats = [];
 if (!db.predictions) db.predictions = [];
 if (!db.balls) db.balls = [];
@@ -201,7 +210,8 @@ wss.on("connection",(ws,req)=>{
 });
 // Simulate a new ball every 25s so LIVE actually moves
 setInterval(async ()=>{
-  const last=db.balls[db.balls.length-1]; let over=last?last.over:0, ballInOver=last?last.ballInOver+1:1;
+  const last=db.balls[db.balls.length-1]; let over=last?last.over:0, ballInOver=last?((last.ballInOver||0)+1):1;
+if(!ballInOver || isNaN(ballInOver)) ballInOver=1;
   if(ballInOver>6){ over++; ballInOver=1; }
   const runsOptions=[0,1,1,2,4,0,1,6]; const runs=runsOptions[Math.floor(Math.random()*runsOptions.length)];
   const isWicket=Math.random()<0.12;
