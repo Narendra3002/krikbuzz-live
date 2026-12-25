@@ -59,6 +59,22 @@ app.post("/api/auth/signup",(req,res)=>{const{email,password,name}=req.body||{};
 app.post("/api/auth/login",(req,res)=>{const{email,password}=req.body||{};const user=db.users.find(u=>u.email===email);if(!user||!checkPw(password||"",user.password))return res.status(401).json({error:"invalid email/password"});res.json({token:makeToken(user),user:{name:user.name,email:user.email,role:user.role}});});
 
 app.get("/api/health",(req,res)=>res.json({status:"ok",ai:GROQ_KEY?"groq-enabled":"groq-missing",score:score()}));
+let inningsSummary=null;
+async function makeSummary(inn){
+  const bs=inningsBalls(inn); if(!bs.length)return;
+  const s=inningsScore(inn);
+  const bat={}; bs.forEach(b=>{bat[b.batsman]=(bat[b.batsman]||0)+b.runs;});
+  const topScorer=Object.entries(bat).sort((a,b)=>b[1]-a[1])[0];
+  const wkts=bs.filter(b=>b.isWicket).length;
+  const fallback=`${bs[0].battingTeam} ${s.runs}/${s.wickets}. Top scorer ${topScorer[0]} ${topScorer[1]}. ${wkts} wickets fell.`;
+  const ai=await groqChat([
+    {role:"system",content:"Write innings summary with exactly 3 highlights, bullet lines starting with -. Use ONLY given data, never invent numbers."},
+    {role:"user",content:`Innings ${inn}, ${bs[0].battingTeam} ${s.runs}/${s.wickets}, top scorer ${topScorer[0]} ${topScorer[1]}, wickets ${wkts}`}
+  ],"llama-3.1-8b-instant",180);
+  inningsSummary={innings:inn,team:bs[0].battingTeam,score:`${s.runs}/${s.wickets}`,summary:ai||fallback};
+  broadcast({type:"summary",summary:inningsSummary});
+}
+app.get("/api/matches/demo/summary",(req,res)=>res.json(inningsSummary||{summary:null}));
 app.get("/api/matches",(req,res)=>res.json([{id:"demo",format:"T20",team1:"IND",team2:"AUS",teams:TEAMS,state:db.state,score:score()}]));
 app.get("/api/matches/demo",(req,res)=>res.json({id:"demo",format:"T20",team1:"IND",team2:"AUS",teams:TEAMS,state:db.state,score:score(),balls:curBalls()}));
 app.get("/api/matches/:id/balls",(req,res)=>{if(req.params.id!=="demo")return res.status(404).json({error:"match not found"});const since=parseInt(req.query.since||"0");res.json({balls:db.balls.filter(b=>b.seq>since),state:db.state,teams:TEAMS,...score(),score:score()});});
@@ -179,6 +195,8 @@ function simulateBall(){
   const nb={seq:st.seqCounter,matchNo:st.matchNo,innings:st.innings,over,ballInOver,ball:ballInOver,runs,isWicket,wicket:isWicket,batsman:striker,batter:striker,nonStriker,displayStriker,displayNonStriker,bowler,battingTeam:st.battingTeam,bowlingTeam:st.bowlingTeam,commentary:templateCommentary(runs,isWicket),totalRuns,totalWickets,target:st.target,status,result,nextInnings,nextOver,format:"T20"};
   db.balls.push(nb);save();scorePredictions();
   broadcast({type:"ball",...nb}); // instant, AI never blocks feed
+  if(status==="innings_break")makeSummary(1);
+if(status==="finished")makeSummary(2);
   aiCommentary(nb); // async Groq update after
   return nb;
 }
