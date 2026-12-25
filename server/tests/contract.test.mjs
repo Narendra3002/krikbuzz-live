@@ -1,0 +1,11 @@
+const API=process.env.API||"https://krikbuzz-live-synb.onrender.com";
+const check=(name,ok)=>console.log(ok?"PASS":"FAIL",name);
+let r=await fetch(`${API}/api/health`);let j=await r.json();check("health",j.status==="ok");
+r=await fetch(`${API}/api/matches`);j=await r.json();check("matches",Array.isArray(j)&&j[0].id==="demo");
+r=await fetch(`${API}/api/matches/demo/balls?since=0`);j=await r.json();check("balls since",Array.isArray(j.balls));
+const email=`test${Date.now()}@test.com`;
+r=await fetch(`${API}/api/auth/signup`,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({email,password:"123456",name:"Tester"})});j=await r.json();check("signup fan token",!!j.token&&j.user.role==="fan");
+r=await fetch(`${API}/api/matches/demo/simulate`,{method:"POST",headers:{Authorization:`Bearer ${j.token}`}});check("simulate fan blocked 403",r.status===403);
+r=await fetch(`${API}/api/matches/demo/chat`,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({text:"stupid idiot"})});check("chat moderation 422",r.status===422);
+r=await fetch(`${API}/api/matches/demo/ask`,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({question:"what is the score?"})});j=await r.json();check("ask answer",!!j.answer);
+r=await fetch(`${API}/api/matches/demo/leaderboard`);j=await r.json();check("leaderboard",Array.isArray(j));
