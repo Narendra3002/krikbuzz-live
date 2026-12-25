@@ -1,7 +1,6 @@
 import { useEffect, useState, useRef } from "react";
 const API = "https://krikbuzz-live-synb.onrender.com";
 const WS_URL = "wss://krikbuzz-live-synb.onrender.com";
-
 export default function App() {
   const [balls, setBalls] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -21,6 +20,7 @@ export default function App() {
   const [askLoading, setAskLoading] = useState(false);
   const [wsStatus, setWsStatus] = useState("connecting...");
   const [summary, setSummary] = useState(null);
+  const [listening, setListening] = useState(false);
   const [user, setUser] = useState(() => JSON.parse(localStorage.getItem("user") || "null"));
   const [token, setToken] = useState(localStorage.getItem("token") || "");
   const [email, setEmail] = useState("");
@@ -29,7 +29,6 @@ export default function App() {
   const [isSignup, setIsSignup] = useState(false);
   const [authError, setAuthError] = useState("");
   const userName = user?.name || "Guest";
-
   const doAuth = async () => {
     const url = isSignup ? `${API}/api/auth/signup` : `${API}/api/auth/login`;
     const body = isSignup ? { email, password, name } : { email, password };
@@ -42,7 +41,7 @@ export default function App() {
       setToken(data.token); setUser(data.user); setAuthError("");
     } catch { setAuthError("Server waking up, try again in 30 sec"); }
   };
-  const logout = () => { localStorage.clear(); setUser(null); setToken(""); };
+  const logout = () => { localStorage.removeItem("token"); localStorage.removeItem("user"); setUser(null); setToken(""); };
   const resetMatch = async () => {
     if (!confirm("Reset match?")) return;
     if (!token) return alert("Login as admin first");
@@ -50,18 +49,16 @@ export default function App() {
     const data = await res.json();
     if (!res.ok) return alert(data.error || "Not allowed. Logout and login again as admin.");
     alert("Match reset ✅ Refresh page");
-    setBalls([]); setPredictions([]); setChats([]); setBoard([]);
+    setBalls([]); setPredictions([]); setChats([]); setBoard([]); setSummary(null);
     lastSeqRef.current = 0; seenScoredRef.current = new Set();
   };
-
   useEffect(() => {
     fetch(`${API}/api/matches/demo/balls?since=0`)
       .then(r => r.json())
-      .then(d => { if (d.balls?.length) { setBalls(d.balls); lastSeqRef.current = d.balls[d.balls.length - 1].seq; } })
-      .catch(() => {})
+      .then(d => { if (d.balls?.length) { setBalls(d.balls); lastSeqRef.current = d.balls[d.balls.length - 1].seq; localStorage.setItem("cachedBalls", JSON.stringify(d.balls)); } })
+      .catch(() => { const c = JSON.parse(localStorage.getItem("cachedBalls") || "[]"); if (c.length) setBalls(c); })
       .finally(() => setLoading(false));
   }, []);
-
   useEffect(() => {
     let ws, closed = false, retry = null;
     const connect = () => {
@@ -70,10 +67,13 @@ export default function App() {
       ws.onmessage = (e) => {
         try {
           const m = JSON.parse(e.data);
-          if (m.type === "reset") { setBalls([]); setPredictions([]); setBoard([]); }
+          if (m.type === "reset") { setBalls([]); setPredictions([]); setBoard([]); setSummary(null); }
           if (m.type === "ball") {
             setBalls(p => p.some(b => b.seq === m.seq) ? p : [...p, m]);
             if (m.seq > lastSeqRef.current) lastSeqRef.current = m.seq;
+            if (m.isWicket && "Notification" in window && Notification.permission === "granted") {
+              new Notification("🏏 WICKET!", { body: `${m.batsman} out • ${m.battingTeam} ${m.totalRuns}/${m.totalWickets}` });
+            }
           }
           if (m.type === "commentary") setBalls(p => p.map(b => b.seq === m.seq ? { ...b, commentary: m.commentary } : b));
           if (m.type === "summary") setSummary(m.summary);
@@ -85,7 +85,6 @@ export default function App() {
     connect();
     return () => { closed = true; clearTimeout(retry); if (ws) ws.close(); };
   }, []);
-
   useEffect(() => {
     const f = async () => {
       try {
@@ -103,7 +102,6 @@ export default function App() {
     };
     f(); const id = setInterval(f, 4000); return () => clearInterval(id);
   }, []);
-
   const latestMatchNo = balls.length ? Math.max(...balls.map(b => b.matchNo || 1)) : 1;
   const matchBalls = balls.filter(b => (b.matchNo || 1) === latestMatchNo);
   const sorted = [...matchBalls].sort((a, b) => b.seq - a.seq);
@@ -123,7 +121,6 @@ export default function App() {
   const reqRate = isChase && ballsLeft > 0 ? (runsNeeded / (ballsLeft / 6)).toFixed(2) : null;
   const firstInn = matchBalls.filter(b => b.innings === 1);
   const firstScore = firstInn.length ? `${firstInn[firstInn.length - 1].totalRuns}/${firstInn[firstInn.length - 1].totalWickets}` : null;
-
   const curBalls = matchBalls.filter(b => b.innings === (latest?.innings || 1));
   const batStats = {};
   curBalls.forEach(b => {
@@ -142,7 +139,6 @@ export default function App() {
   const strikerStat = batStats[strikerName] || { runs: 0, balls: 0 };
   const nonStat = batStats[nonStrikerName] || { runs: 0, balls: 0 };
   const bowlerStat = latest ? bowlStats[latest.bowler] : null;
-
   useEffect(() => { setPredMsg(""); }, [nextOver, innings, latestMatchNo]);
   useEffect(() => {
     const scored = predictions.filter(p => p.scored);
@@ -151,7 +147,6 @@ export default function App() {
     scored.forEach(p => seenScoredRef.current.add(p.id));
     if (fresh) { setCelebration(fresh); const t = setTimeout(() => setCelebration(null), 3500); return () => clearTimeout(t); }
   }, [predictions, userName]);
-
   const submitPred = async () => {
     if (!token) return alert("Login to predict");
     setPredMsg("");
@@ -188,7 +183,20 @@ export default function App() {
     } catch { setAskA("Server waking up, try again"); }
     setAskLoading(false);
   };
-
+  const voiceAsk = () => {
+    const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+    if (!SR) return alert("Voice not supported in this browser, use Chrome");
+    const rec = new SR(); rec.lang = "en-IN"; setListening(true);
+    rec.onresult = e => { setAskQ(e.results[0][0].transcript); setListening(false); };
+    rec.onerror = () => setListening(false);
+    rec.onend = () => setListening(false);
+    rec.start();
+  };
+  const enableNotifications = async () => {
+    if (!("Notification" in window)) return alert("Notifications not supported");
+    const p = await Notification.requestPermission();
+    alert(p === "granted" ? "Wicket notifications ON ✅" : "Notifications blocked");
+  };
   return (
     <div className="min-h-screen bg-[#0f1226] text-white pb-10 font-sans">
       {celebration && (
@@ -202,7 +210,6 @@ export default function App() {
           </div>
         </div>
       )}
-
       <div className="sticky top-0 z-20 bg-[#0f1226]/95 backdrop-blur border-b border-white/10 px-4 py-3">
         <div className="max-w-6xl mx-auto flex justify-between items-center">
           <div className="flex items-center gap-2">
@@ -217,7 +224,6 @@ export default function App() {
             : <span className="text-xs bg-red-500 px-2 py-1 rounded-full animate-pulse">● {wsStatus}</span>}
         </div>
       </div>
-
       <div className="max-w-6xl mx-auto px-4 grid grid-cols-1 lg:grid-cols-3 gap-4 items-start pt-4">
         <div className="lg:col-span-2 space-y-4">
           <div className="rounded-3xl overflow-hidden bg-gradient-to-br from-indigo-600 via-purple-600 to-pink-600 p-5 shadow-2xl">
@@ -254,15 +260,15 @@ export default function App() {
                 <span key={b.seq} className={`w-7 h-7 rounded-full text-xs font-bold flex items-center justify-center ${b.isWicket ? "bg-red-500" : b.runs === 6 ? "bg-green-400 text-black" : b.runs === 4 ? "bg-yellow-300 text-black" : "bg-white/20"}`}>{b.isWicket ? "W" : b.runs}</span>
               ))}
             </div>
+            <button onClick={enableNotifications} className="text-xs bg-black/30 px-3 py-1.5 rounded-full mt-4">🔔 Wicket notifications</button>
           </div>
           {summary && (
-  <div className="bg-yellow-50 text-black rounded-2xl p-4">
-    <p className="font-bold">✨ AI Innings Summary • {summary.team} {summary.score}</p>
-    <p className="text-sm whitespace-pre-line mt-1">{summary.summary}</p>
-  </div>
-)}
+            <div className="bg-yellow-50 text-black rounded-2xl p-4">
+              <p className="font-bold">✨ AI Innings Summary • {summary.team} {summary.score}</p>
+              <p className="text-sm whitespace-pre-line mt-1">{summary.summary}</p>
+            </div>
+          )}
           <div className="bg-white text-black rounded-2xl p-4">
-
             <p className="font-bold">📋 Scorecard • {battingTeam} Batting</p>
             <div className="mt-2 space-y-1 text-sm">
               {Object.values(batStats).map(p => (
@@ -281,17 +287,16 @@ export default function App() {
               ))}
             </div>
           </div>
-
           <div className="bg-white text-black rounded-2xl p-4 shadow">
             <p className="font-bold text-sm">🤖 Ask the Match</p>
             <div className="flex gap-2 mt-2">
               <input aria-label="Ask the match" value={askQ} onChange={e => setAskQ(e.target.value)} onKeyDown={e => e.key === "Enter" && askMatch()} className="border rounded-xl p-2.5 flex-1 text-sm" placeholder="Who is the top scorer?" />
+              <button onClick={voiceAsk} aria-label="Voice ask" className="bg-black text-white px-3 rounded-xl">{listening ? "🎙️..." : "🎤"}</button>
               <button onClick={askMatch} className="bg-purple-600 text-white px-4 rounded-xl font-bold text-sm">Ask</button>
             </div>
             {askLoading && <p className="text-xs text-gray-500 mt-2">Thinking...</p>}
             {askA && <p className="bg-purple-50 p-3 rounded-xl mt-2 text-sm"><b>Answer:</b> {askA}</p>}
           </div>
-
           <div className="bg-white text-black rounded-2xl p-4">
             <p className="font-bold">Ball-by-Ball Commentary</p>
             <div className="space-y-2 max-h-[500px] overflow-y-auto mt-3">
@@ -308,7 +313,6 @@ export default function App() {
             </div>
           </div>
         </div>
-
         <div className="space-y-4">
           {!user ? (
             <div className="bg-white text-black rounded-2xl p-4 shadow">
@@ -328,7 +332,6 @@ export default function App() {
               <p className="text-xs text-gray-400">{user.email}</p>
             </div>
           )}
-
           <div className="bg-white text-black rounded-2xl p-4">
             <p className="font-bold">🔮 Predict {nextOver + 1}th Over ({nextOver}.1-{nextOver}.6)</p>
             <p className="text-xs text-gray-500">Innings {innings} • 10 pts exact • 3 pts adjacent • Locked when over starts</p>
@@ -348,7 +351,6 @@ export default function App() {
               ))}
             </div>
           </div>
-
           <div className="bg-white text-black rounded-2xl p-4">
             <p className="font-bold">🏆 Leaderboard</p>
             <div className="space-y-2 mt-3">
@@ -361,7 +363,6 @@ export default function App() {
               ))}
             </div>
           </div>
-
           <div className="bg-white text-black rounded-2xl p-4">
             <p className="font-bold">💬 Fan Chat</p>
             <div className="h-64 overflow-y-auto space-y-2 mt-3 bg-gray-50 rounded-xl p-3">
@@ -376,7 +377,6 @@ export default function App() {
               <button onClick={sendChat} className="bg-green-600 text-white px-4 rounded-xl font-bold">Send</button>
             </div>
           </div>
-
           {user?.role === "admin" && (
             <div className="bg-white/10 border border-white/10 rounded-2xl p-4">
               <p className="font-bold text-sm">⚙️ Admin Panel</p>
@@ -386,7 +386,7 @@ export default function App() {
           )}
         </div>
       </div>
-      <p className="text-center text-[11px] text-gray-500 mt-6">Krikbuzz Live • IND vs AUS T20 • Real-time</p>
+      <p className="text-center text-[11px] text-gray-500 mt-6">Krikbuzz Live • IND vs AUS T20 • Real-time • PWA</p>
     </div>
   );
 }
