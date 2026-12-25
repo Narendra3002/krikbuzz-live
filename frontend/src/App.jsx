@@ -20,6 +20,7 @@ export default function App() {
   const [askA, setAskA] = useState("");
   const [askLoading, setAskLoading] = useState(false);
   const [wsStatus, setWsStatus] = useState("connecting...");
+  const [summary, setSummary] = useState(null);
   const [user, setUser] = useState(() => JSON.parse(localStorage.getItem("user") || "null"));
   const [token, setToken] = useState(localStorage.getItem("token") || "");
   const [email, setEmail] = useState("");
@@ -75,6 +76,7 @@ export default function App() {
             if (m.seq > lastSeqRef.current) lastSeqRef.current = m.seq;
           }
           if (m.type === "commentary") setBalls(p => p.map(b => b.seq === m.seq ? { ...b, commentary: m.commentary } : b));
+          if (m.type === "summary") setSummary(m.summary);
           if (m.type === "chat" && m.chat) setChats(p => p.some(c => c.id === m.chat.id) ? p : [...p, m.chat]);
         } catch {}
       };
@@ -253,8 +255,14 @@ export default function App() {
               ))}
             </div>
           </div>
-
+          {summary && (
+  <div className="bg-yellow-50 text-black rounded-2xl p-4">
+    <p className="font-bold">✨ AI Innings Summary • {summary.team} {summary.score}</p>
+    <p className="text-sm whitespace-pre-line mt-1">{summary.summary}</p>
+  </div>
+)}
           <div className="bg-white text-black rounded-2xl p-4">
+
             <p className="font-bold">📋 Scorecard • {battingTeam} Batting</p>
             <div className="mt-2 space-y-1 text-sm">
               {Object.values(batStats).map(p => (
