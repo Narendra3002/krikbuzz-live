@@ -31,10 +31,10 @@ function score(){const bs=curBalls();const l=bs[bs.length-1];const s=inningsScor
 function bucketOf(r){return r<=5?"0-5":r<=10?"6-10":"11+";}
 function scorePredictions(){let changed=false;for(const p of db.predictions){if(p.scored||p.matchNo!==db.state.matchNo)continue;const ob=inningsBalls(p.innings).filter(b=>b.over===p.over);if(ob.length<6)continue;const overRuns=ob.reduce((s,b)=>s+b.runs,0);const actual=bucketOf(overRuns);const order=["0-5","6-10","11+"];const diff=Math.abs(order.indexOf(actual)-order.indexOf(p.bucket));p.points=diff===0?10:diff===1?3:0;p.actualRuns=overRuns;p.actualBucket=actual;p.scored=true;changed=true;}if(changed)save();}
 scorePredictions();save();
-async function groqChat(messages,model="openai/gpt-oss-20b",maxTokens=500){
+async function groqChat(messages,model="llama-3.1-8b-instant",maxTokens=500){
   if(!GROQ_KEY||Date.now()<groqDisabledUntil)return null;
   try{
-    const r=await fetch("https://api.groq.com/openai/v1/chat/completions",{method:"POST",headers:{"Authorization":`Bearer ${GROQ_KEY}`,"Content-Type":"application/json"},body:JSON.stringify({model,messages,temperature:0.2,max_tokens:maxTokens,reasoning_effort:"low"})});
+    const r=await fetch("https://api.groq.com/openai/v1/chat/completions",{method:"POST",headers:{"Authorization":`Bearer ${GROQ_KEY}`,"Content-Type":"application/json"},body:JSON.stringify({model,messages,temperature:0.2,max_tokens:maxTokens})});
     const j=await r.json();
     if(j?.error){console.log("GROQ ERROR:",j.error.message);if(String(j.error.message).toLowerCase().includes("rate limit"))groqDisabledUntil=Date.now()+(String(j.error.message).includes("per day")?15*60*1000:65*1000);return null;}
     return j?.choices?.[0]?.message?.content?.trim()||null;
@@ -47,7 +47,7 @@ async function aiCommentary(ball){
   const line=await groqChat([
     {role:"system",content:"Cricket commentator. One short line only, max 15 words. Use ONLY given ball data. Never invent score, player or shot not given."},
     {role:"user",content:`Innings ${ball.innings}, over ${ball.over}.${ball.ballInOver}, ${ball.bowler} to ${ball.batsman}, ${ball.isWicket?"WICKET":ball.runs+" run(s)"}, ${ball.battingTeam} ${ball.totalRuns}/${ball.totalWickets}`}
-  ],"openai/gpt-oss-20b",300);
+  ],"llama-3.1-8b-instant",300);
   if(line){ball.commentary=line.replace(/^"|"$/g,"");save();broadcast({type:"commentary",seq:ball.seq,commentary:ball.commentary});}
 }
 let inningsSummary=null;
@@ -60,7 +60,7 @@ async function makeSummary(inn){
   const ai=clients.size===0?null:await groqChat([
     {role:"system",content:"Write innings summary with exactly 3 highlights, bullet lines starting with -. Use ONLY given data, never invent numbers."},
     {role:"user",content:`Innings ${inn}, ${bs[0].battingTeam} ${s.runs}/${s.wickets}, top scorer ${topScorer[0]} ${topScorer[1]}, wickets ${wkts}`}
-  ],"openai/gpt-oss-20b",500);
+  ],"llama-3.1-8b-instant",500);
   inningsSummary={innings:inn,team:bs[0].battingTeam,score:`${s.runs}/${s.wickets}`,summary:ai||fallback};
   broadcast({type:"summary",summary:inningsSummary});
 }
@@ -100,7 +100,7 @@ app.post("/api/matches/demo/chat",async(req,res)=>{
   if(hits.length>=5)return res.status(429).json({error:"rate limit: 5 messages per 10 seconds"});
   hits.push(now);chatHits.set(key,hits);
   if(BLOCK.some(w=>message.toLowerCase().includes(w)))return res.status(422).json({error:"blocked"});
-  const mod=await groqChat([{role:"system",content:"Moderator. Reply ONLY ALLOW or BLOCK. BLOCK if insult, abuse, hate, harassment, sexual, personal attack. Otherwise ALLOW."},{role:"user",content:message}],"openai/gpt-oss-20b",200);
+  const mod=await groqChat([{role:"system",content:"Moderator. Reply ONLY ALLOW or BLOCK. BLOCK if insult, abuse, hate, harassment, sexual, personal attack. Otherwise ALLOW."},{role:"user",content:message}],"llama-3.1-8b-instant",200);
   if(mod&&mod.toUpperCase().includes("BLOCK"))return res.status(422).json({error:"blocked by AI moderator"});
   const msg={id:Date.now()+Math.random(),user,message,text:message,time:new Date().toISOString()};
   db.chats.push(msg);save();broadcast({type:"chat",chat:msg});res.json({ok:true,message:msg});
