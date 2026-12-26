@@ -8,7 +8,8 @@ export default function App() {
   const [predictions, setPredictions] = useState([]);
   const [bucket, setBucket] = useState("6-10");
   const [predMsg, setPredMsg] = useState("");
-  const [celebration, setCelebration] = useState(null);
+  const [popup, setPopup] = useState(null);
+  const popupTimerRef = useRef(null);
   const seenScoredRef = useRef(null);
   const [chats, setChats] = useState([]);
   const [chatText, setChatText] = useState("");
@@ -29,6 +30,11 @@ export default function App() {
   const [isSignup, setIsSignup] = useState(false);
   const [authError, setAuthError] = useState("");
   const userName = user?.name || "Guest";
+  const showPopup = (p) => {
+    setPopup(p);
+    clearTimeout(popupTimerRef.current);
+    popupTimerRef.current = setTimeout(() => setPopup(null), 3500);
+  };
   const showNotification = async (title, options) => {
     if (!("Notification" in window) || Notification.permission !== "granted") return;
     try {
@@ -89,11 +95,12 @@ export default function App() {
             setBalls(p => p.some(b => b.seq === m.seq) ? p : [...p, m]);
             if (isNew) lastSeqRef.current = m.seq;
             if (isNew && m.isWicket) {
-              showNotification("🏏 WICKET!", {
-                body: `${m.batsman} out • ${m.battingTeam} ${m.totalRuns}/${m.totalWickets}`,
-                icon: "/icon-192.png",
-                tag: `wicket-${m.seq}`
-              });
+              showPopup({ emoji: "🔴🏏", title: "WICKET!", sub: `${m.batsman} out`, detail: `${m.bowler} strikes • ${m.battingTeam} ${m.totalRuns}/${m.totalWickets}`, cls: "from-red-500 via-rose-600 to-red-800" });
+              showNotification("🏏 WICKET!", { body: `${m.batsman} out • ${m.battingTeam} ${m.totalRuns}/${m.totalWickets}`, tag: `wicket-${m.seq}` });
+            } else if (isNew && m.runs === 6) {
+              showPopup({ emoji: "🚀6️⃣", title: "SIX!", sub: `${m.batsman} launches it`, detail: `${m.bowler} to ${m.batsman} • ${m.battingTeam} ${m.totalRuns}/${m.totalWickets}`, cls: "from-green-400 via-emerald-500 to-teal-600" });
+            } else if (isNew && m.runs === 4) {
+              showPopup({ emoji: "🔥4️⃣", title: "FOUR!", sub: `${m.batsman} finds boundary`, detail: `${m.bowler} to ${m.batsman} • ${m.battingTeam} ${m.totalRuns}/${m.totalWickets}`, cls: "from-blue-400 via-blue-600 to-indigo-700" });
             }
           }
           if (m.type === "commentary") setBalls(p => p.map(b => b.seq === m.seq ? { ...b, commentary: m.commentary } : b));
@@ -103,8 +110,8 @@ export default function App() {
       };
       ws.onclose = () => { if (closed) return; setWsStatus("Reconnecting..."); retry = setTimeout(connect, 2000); };
     };
-    connect();
-    return () => { closed = true; clearTimeout(retry); if (ws) ws.close(); };
+    const startTimer = setTimeout(connect, 1500);
+    return () => { closed = true; clearTimeout(startTimer); clearTimeout(retry); if (ws) ws.close(); };
   }, []);
   useEffect(() => {
     const f = async () => {
@@ -164,9 +171,13 @@ export default function App() {
   useEffect(() => {
     const scored = predictions.filter(p => p.scored);
     if (seenScoredRef.current === null) { seenScoredRef.current = new Set(scored.map(p => p.id)); return; }
-    const fresh = scored.find(p => !seenScoredRef.current.has(p.id) && p.user === userName && p.points === 10);
+    const fresh = scored.find(p => !seenScoredRef.current.has(p.id) && p.user === userName);
     scored.forEach(p => seenScoredRef.current.add(p.id));
-    if (fresh) { setCelebration(fresh); const t = setTimeout(() => setCelebration(null), 3500); return () => clearTimeout(t); }
+    if (fresh) {
+      if (fresh.points === 10) showPopup({ emoji: "🎉🏆🎉", title: "Congratulations!", sub: "You have earned 10 points", detail: `${fresh.prediction} • Actual ${fresh.actualRuns} runs`, cls: "from-yellow-400 via-pink-500 to-purple-600" });
+      else if (fresh.points === 3) showPopup({ emoji: "😬👏", title: "So Close!", sub: "You earned 3 points", detail: `${fresh.prediction} • Actual ${fresh.actualRuns} runs (${fresh.actualBucket})`, cls: "from-orange-400 via-amber-500 to-yellow-600" });
+      else showPopup({ emoji: "😢💔", title: "Prediction Lost", sub: "Better luck next over • 0 points", detail: `${fresh.prediction} • Actual ${fresh.actualRuns} runs (${fresh.actualBucket})`, cls: "from-gray-600 via-slate-700 to-gray-900" });
+    }
   }, [predictions, userName]);
   const submitPred = async () => {
     if (!token) return alert("Login to predict");
@@ -218,20 +229,18 @@ export default function App() {
     const p = await Notification.requestPermission();
     if (p !== "granted") return alert("Notifications blocked. Allow in browser site settings.");
     alert("Wicket notifications ON ✅");
-    showNotification("🔔 Krikbuzz Live", {
-      body: "Test notification working. You will get wicket alerts.",
-      icon: "/icon-192.png"
-    });
+    showNotification("🔔 Krikbuzz Live", { body: "Test notification working. You will get wicket alerts." });
+    showPopup({ emoji: "🔔✅", title: "Notifications ON", sub: "Wicket, SIX and FOUR popups enabled", detail: "Wait for next boundary or wicket", cls: "from-purple-500 via-indigo-600 to-blue-700" });
   };
   return (
     <div className="min-h-screen bg-[#0f1226] text-white pb-10 font-sans">
-      {celebration && (
-        <div onClick={() => setCelebration(null)} className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-sm p-4" role="dialog" aria-label="Congratulations">
-          <div className="bg-gradient-to-br from-yellow-400 via-pink-500 to-purple-600 rounded-3xl p-8 text-center shadow-2xl animate-bounce max-w-sm w-full">
-            <p className="text-6xl">🎉🏆🎉</p>
-            <p className="text-3xl font-black mt-3">Congratulations!</p>
-            <p className="text-lg font-bold mt-2">You have earned 10 points</p>
-            <p className="text-sm opacity-90 mt-1">{celebration.prediction} • Actual {celebration.actualRuns} runs</p>
+      {popup && (
+        <div onClick={() => setPopup(null)} className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-sm p-4" role="dialog" aria-label={popup.title}>
+          <div className={`bg-gradient-to-br ${popup.cls} rounded-3xl p-8 text-center shadow-2xl animate-bounce max-w-sm w-full`}>
+            <p className="text-6xl">{popup.emoji}</p>
+            <p className="text-3xl font-black mt-3">{popup.title}</p>
+            <p className="text-lg font-bold mt-2">{popup.sub}</p>
+            <p className="text-sm opacity-90 mt-1">{popup.detail}</p>
             <p className="text-[11px] opacity-70 mt-4">Tap to close</p>
           </div>
         </div>
