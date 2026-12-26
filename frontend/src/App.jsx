@@ -29,6 +29,22 @@ export default function App() {
   const [isSignup, setIsSignup] = useState(false);
   const [authError, setAuthError] = useState("");
   const userName = user?.name || "Guest";
+  const showNotification = async (title, options) => {
+    if (!("Notification" in window) || Notification.permission !== "granted") return;
+    try {
+      if ("serviceWorker" in navigator) {
+        const reg = await Promise.race([
+          navigator.serviceWorker.ready,
+          new Promise((_, reject) => setTimeout(() => reject(new Error("no sw")), 1500))
+        ]);
+        await reg.showNotification(title, options);
+        return;
+      }
+      throw new Error("no sw");
+    } catch {
+      try { new Notification(title, options); } catch {}
+    }
+  };
   const doAuth = async () => {
     const url = isSignup ? `${API}/api/auth/signup` : `${API}/api/auth/login`;
     const body = isSignup ? { email, password, name } : { email, password };
@@ -55,7 +71,7 @@ export default function App() {
   useEffect(() => {
     fetch(`${API}/api/matches/demo/balls?since=0`)
       .then(r => r.json())
-      .then(d => { if (d.balls?.length) { setBalls(d.balls); lastSeqRef.current = d.balls[d.balls.length - 1].seq; localStorage.setItem("cachedBalls", JSON.stringify(d.balls)); } })
+      .then(d => { if (d.balls?.length) { setBalls(d.balls); lastSeqRef.current = Math.max(lastSeqRef.current, d.balls[d.balls.length - 1].seq); localStorage.setItem("cachedBalls", JSON.stringify(d.balls)); } })
       .catch(() => { const c = JSON.parse(localStorage.getItem("cachedBalls") || "[]"); if (c.length) setBalls(c); })
       .finally(() => setLoading(false));
   }, []);
@@ -69,10 +85,15 @@ export default function App() {
           const m = JSON.parse(e.data);
           if (m.type === "reset") { setBalls([]); setPredictions([]); setBoard([]); setSummary(null); }
           if (m.type === "ball") {
+            const isNew = m.seq > lastSeqRef.current;
             setBalls(p => p.some(b => b.seq === m.seq) ? p : [...p, m]);
-            if (m.seq > lastSeqRef.current) lastSeqRef.current = m.seq;
-            if (m.isWicket && "Notification" in window && Notification.permission === "granted") {
-              new Notification("🏏 WICKET!", { body: `${m.batsman} out • ${m.battingTeam} ${m.totalRuns}/${m.totalWickets}` });
+            if (isNew) lastSeqRef.current = m.seq;
+            if (isNew && m.isWicket) {
+              showNotification("🏏 WICKET!", {
+                body: `${m.batsman} out • ${m.battingTeam} ${m.totalRuns}/${m.totalWickets}`,
+                icon: "/icon-192.png",
+                tag: `wicket-${m.seq}`
+              });
             }
           }
           if (m.type === "commentary") setBalls(p => p.map(b => b.seq === m.seq ? { ...b, commentary: m.commentary } : b));
@@ -195,7 +216,12 @@ export default function App() {
   const enableNotifications = async () => {
     if (!("Notification" in window)) return alert("Notifications not supported");
     const p = await Notification.requestPermission();
-    alert(p === "granted" ? "Wicket notifications ON ✅" : "Notifications blocked");
+    if (p !== "granted") return alert("Notifications blocked. Allow in browser site settings.");
+    alert("Wicket notifications ON ✅");
+    showNotification("🔔 Krikbuzz Live", {
+      body: "Test notification working. You will get wicket alerts.",
+      icon: "/icon-192.png"
+    });
   };
   return (
     <div className="min-h-screen bg-[#0f1226] text-white pb-10 font-sans">
