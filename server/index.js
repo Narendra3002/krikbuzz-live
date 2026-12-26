@@ -45,7 +45,7 @@ async function aiCommentary(ball){
   const line=await groqChat([
     {role:"system",content:"Cricket commentator. One short line only, max 15 words. Use ONLY given ball data. Never invent score, player or shot not given."},
     {role:"user",content:`Innings ${ball.innings}, over ${ball.over}.${ball.ballInOver}, ${ball.bowler} to ${ball.batsman}, ${ball.isWicket?"WICKET":ball.runs+" run(s)"}, ${ball.battingTeam} ${ball.totalRuns}/${ball.totalWickets}`}
-  ],"llama-3.1-8b-instant",40);
+  ],"openai/gpt-oss-20b",40);
   if(line){ball.commentary=line.replace(/^"|"$/g,"");save();broadcast({type:"commentary",seq:ball.seq,commentary:ball.commentary});}
 }
 let inningsSummary=null;
@@ -58,7 +58,7 @@ async function makeSummary(inn){
   const ai=await groqChat([
     {role:"system",content:"Write innings summary with exactly 3 highlights, bullet lines starting with -. Use ONLY given data, never invent numbers."},
     {role:"user",content:`Innings ${inn}, ${bs[0].battingTeam} ${s.runs}/${s.wickets}, top scorer ${topScorer[0]} ${topScorer[1]}, wickets ${wkts}`}
-  ],"llama-3.1-8b-instant",180);
+  ],"openai/gpt-oss-20b",180);
   inningsSummary={innings:inn,team:bs[0].battingTeam,score:`${s.runs}/${s.wickets}`,summary:ai||fallback};
   broadcast({type:"summary",summary:inningsSummary});
 }
@@ -91,7 +91,7 @@ app.post("/api/matches/demo/chat",async(req,res)=>{
   if(hits.length>=5)return res.status(429).json({error:"rate limit: 5 messages per 10 seconds"});
   hits.push(now);chatHits.set(key,hits);
   if(BLOCK.some(w=>message.toLowerCase().includes(w)))return res.status(422).json({error:"blocked"});
-  const mod=await groqChat([{role:"system",content:"Moderator. Reply ONLY ALLOW or BLOCK. BLOCK if insult, abuse, hate, harassment, sexual, personal attack. Otherwise ALLOW."},{role:"user",content:message}],"llama-3.1-8b-instant",10);
+  const mod=await groqChat([{role:"system",content:"Moderator. Reply ONLY ALLOW or BLOCK. BLOCK if insult, abuse, hate, harassment, sexual, personal attack. Otherwise ALLOW."},{role:"user",content:message}],"openai/gpt-oss-20b",10);
   if(mod&&mod.toUpperCase().includes("BLOCK"))return res.status(422).json({error:"blocked by AI moderator"});
   const msg={id:Date.now()+Math.random(),user,message,text:message,time:new Date().toISOString()};
   db.chats.push(msg);save();broadcast({type:"chat",chat:msg});res.json({ok:true,message:msg});
