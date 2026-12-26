@@ -9,7 +9,9 @@ export default function App() {
   const [bucket, setBucket] = useState("6-10");
   const [predMsg, setPredMsg] = useState("");
   const [popup, setPopup] = useState(null);
+  const [toast, setToast] = useState(null);
   const popupTimerRef = useRef(null);
+  const toastTimerRef = useRef(null);
   const seenScoredRef = useRef(null);
   const [chats, setChats] = useState([]);
   const [chatText, setChatText] = useState("");
@@ -34,6 +36,11 @@ export default function App() {
     setPopup(p);
     clearTimeout(popupTimerRef.current);
     popupTimerRef.current = setTimeout(() => setPopup(null), 3500);
+  };
+  const showToast = (t) => {
+    setToast(t);
+    clearTimeout(toastTimerRef.current);
+    toastTimerRef.current = setTimeout(() => setToast(null), 2200);
   };
   const showNotification = async (title, options) => {
     if (!("Notification" in window) || Notification.permission !== "granted") return;
@@ -98,9 +105,9 @@ export default function App() {
               showPopup({ emoji: "🔴🏏", title: "WICKET!", sub: `${m.batsman} out`, detail: `${m.bowler} strikes • ${m.battingTeam} ${m.totalRuns}/${m.totalWickets}`, cls: "from-red-500 via-rose-600 to-red-800" });
               showNotification("🏏 WICKET!", { body: `${m.batsman} out • ${m.battingTeam} ${m.totalRuns}/${m.totalWickets}`, tag: `wicket-${m.seq}` });
             } else if (isNew && m.runs === 6) {
-              showPopup({ emoji: "🚀6️⃣", title: "SIX!", sub: `${m.batsman} launches it`, detail: `${m.bowler} to ${m.batsman} • ${m.battingTeam} ${m.totalRuns}/${m.totalWickets}`, cls: "from-green-400 via-emerald-500 to-teal-600" });
+              showToast({ text: `🚀 SIX! ${m.batsman} • ${m.battingTeam} ${m.totalRuns}/${m.totalWickets}`, cls: "bg-green-500" });
             } else if (isNew && m.runs === 4) {
-              showPopup({ emoji: "🔥4️⃣", title: "FOUR!", sub: `${m.batsman} finds boundary`, detail: `${m.bowler} to ${m.batsman} • ${m.battingTeam} ${m.totalRuns}/${m.totalWickets}`, cls: "from-blue-400 via-blue-600 to-indigo-700" });
+              showToast({ text: `🔥 FOUR! ${m.batsman} • ${m.battingTeam} ${m.totalRuns}/${m.totalWickets}`, cls: "bg-blue-600" });
             }
           }
           if (m.type === "commentary") setBalls(p => p.map(b => b.seq === m.seq ? { ...b, commentary: m.commentary } : b));
@@ -230,10 +237,17 @@ export default function App() {
     if (p !== "granted") return alert("Notifications blocked. Allow in browser site settings.");
     alert("Wicket notifications ON ✅");
     showNotification("🔔 Krikbuzz Live", { body: "Test notification working. You will get wicket alerts." });
-    showPopup({ emoji: "🔔✅", title: "Notifications ON", sub: "Wicket, SIX and FOUR popups enabled", detail: "Wait for next boundary or wicket", cls: "from-purple-500 via-indigo-600 to-blue-700" });
+    showToast({ text: "🔔 Notifications ON • Wicket popup enabled", cls: "bg-purple-600" });
   };
   return (
     <div className="min-h-screen bg-[#0f1226] text-white pb-10 font-sans">
+      {toast && (
+        <div className="fixed top-20 left-1/2 -translate-x-1/2 z-50 pointer-events-none px-4 w-full max-w-md">
+          <div className={`${toast.cls} text-white font-black text-center px-5 py-3 rounded-full shadow-2xl animate-bounce text-sm`}>
+            {toast.text}
+          </div>
+        </div>
+      )}
       {popup && (
         <div onClick={() => setPopup(null)} className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-sm p-4" role="dialog" aria-label={popup.title}>
           <div className={`bg-gradient-to-br ${popup.cls} rounded-3xl p-8 text-center shadow-2xl animate-bounce max-w-sm w-full`}>
