@@ -31,10 +31,10 @@ function score(){const bs=curBalls();const l=bs[bs.length-1];const s=inningsScor
 function bucketOf(r){return r<=5?"0-5":r<=10?"6-10":"11+";}
 function scorePredictions(){let changed=false;for(const p of db.predictions){if(p.scored||p.matchNo!==db.state.matchNo)continue;const ob=inningsBalls(p.innings).filter(b=>b.over===p.over);if(ob.length<6)continue;const overRuns=ob.reduce((s,b)=>s+b.runs,0);const actual=bucketOf(overRuns);const order=["0-5","6-10","11+"];const diff=Math.abs(order.indexOf(actual)-order.indexOf(p.bucket));p.points=diff===0?10:diff===1?3:0;p.actualRuns=overRuns;p.actualBucket=actual;p.scored=true;changed=true;}if(changed)save();}
 scorePredictions();save();
-async function groqChat(messages,model="llama-3.1-8b-instant",maxTokens=500){
+async function groqChat(messages,model="qwen/qwen3.8-27b",maxTokens=500){
   if(!GROQ_KEY||Date.now()<groqDisabledUntil)return null;
   try{
-    const r=await fetch("https://api.groq.com/openai/v1/chat/completions",{method:"POST",headers:{"Authorization":`Bearer ${GROQ_KEY}`,"Content-Type":"application/json"},body:JSON.stringify({model,messages,temperature:0.2,max_tokens:maxTokens})});
+    const r=await fetch("https://api.groq.com/openai/v1/chat/completions",{method:"POST",headers:{"Authorization":`Bearer ${GROQ_KEY}`,"Content-Type":"application/json"},body:JSON.stringify({model,messages,temperature:0.2,max_tokens:maxTokens,reasoning_effort:"low"})});
     const j=await r.json();
     if(j?.error){console.log("GROQ ERROR:",j.error.message);if(String(j.error.message).toLowerCase().includes("rate limit"))groqDisabledUntil=Date.now()+(String(j.error.message).includes("per day")?15*60*1000:65*1000);return null;}
     return j?.choices?.[0]?.message?.content?.trim()||null;
@@ -47,7 +47,7 @@ async function aiCommentary(ball){
   const line=await groqChat([
     {role:"system",content:"Cricket commentator. One short line only, max 15 words. Use ONLY given ball data. Never invent score, player or shot not given."},
     {role:"user",content:`Innings ${ball.innings}, over ${ball.over}.${ball.ballInOver}, ${ball.bowler} to ${ball.batsman}, ${ball.isWicket?"WICKET":ball.runs+" run(s)"}, ${ball.battingTeam} ${ball.totalRuns}/${ball.totalWickets}`}
-  ],"llama-3.1-8b-instant",300);
+  ],"openai/gpt-oss-120b",300);
   if(line){ball.commentary=line.replace(/^"|"$/g,"");save();broadcast({type:"commentary",seq:ball.seq,commentary:ball.commentary});}
 }
 let inningsSummary=null;
@@ -60,7 +60,7 @@ async function makeSummary(inn){
   const ai=clients.size===0?null:await groqChat([
     {role:"system",content:"Write innings summary with exactly 3 highlights, bullet lines starting with -. Use ONLY given data, never invent numbers."},
     {role:"user",content:`Innings ${inn}, ${bs[0].battingTeam} ${s.runs}/${s.wickets}, top scorer ${topScorer[0]} ${topScorer[1]}, wickets ${wkts}`}
-  ],"llama-3.1-8b-instant",500);
+  ],"openai/gpt-oss-20b",500);
   inningsSummary={innings:inn,team:bs[0].battingTeam,score:`${s.runs}/${s.wickets}`,summary:ai||fallback};
   broadcast({type:"summary",summary:inningsSummary});
 }
@@ -84,7 +84,7 @@ app.post("/api/matches/demo/ask",async(req,res)=>{
   const topBowl=Object.entries(bowl).sort((a,b)=>b[1].wickets-a[1].wickets).slice(0,5).map(([n,v])=>`${n} ${v.wickets} wkts`).join(", ");
   const ballsText=curBalls().slice(-30).map(b=>`Inn${b.innings} ${b.battingTeam} Over ${b.over}.${b.ballInOver}: ${b.batsman} vs ${b.bowler} - ${b.runs} run(s) ${b.isWicket?"WICKET":""}`).join("\n");
   const a=await groqChat([
-    {role:"system",content:`Answer about THIS IND vs AUS T20 match from data below. Valid questions include score, top scorer, best bowler, who is ahead/winning, target, last ball.\nCurrent: ${s.battingTeam} ${s.runs}/${s.wickets} innings ${s.innings} overs ${s.overs} target ${s.target||"none"} status ${s.status} ${s.result}\nTop scorers: ${topBat||"none yet"}\nTop bowlers: ${topBowl||"none yet"}\nRecent balls:\n${ballsText}\nNever invent numbers. ONLY for general knowledge, casual chat, future/other matches reply exactly: "I can only answer from this match data so far. Ask me the score, top scorer, or who is ahead." Under 60 words.`},
+    {role:"system",content:`Answer about THIS IND vs AUS T20 match from data below. Valid questions include score, top scorer, best bowler, who is ahead/winning, target, last ball.\nCurrent: ${s.battingTeam} ${s.runs}/${s.wickets} innings ${s.innings} overs ${s.overs} target ${s.target||"none"} status ${s.status} ${s.result}\nTop scorers: ${topBat||"none yet"}\nTop bowlers: ${topBowl||"none yet"}\nRecent balls:\n${ballsText}\nNever invent numbers. If user only greets (hello, hi, how are you), reply friendly in one line and suggest asking score, top scorer, or who is ahead, and mention current score. ONLY for general knowledge, future/other matches reply exactly: "I can only answer from this match data so far. Ask me the score, top scorer, or who is ahead." Under 60 words.`},
     {role:"user",content:question}
   ]);
   res.json({answer:a||`Top scorer: ${topBat.split(",")[0]||"none yet"}. ${s.battingTeam} ${s.runs}/${s.wickets}.`});
@@ -100,7 +100,7 @@ app.post("/api/matches/demo/chat",async(req,res)=>{
   if(hits.length>=5)return res.status(429).json({error:"rate limit: 5 messages per 10 seconds"});
   hits.push(now);chatHits.set(key,hits);
   if(BLOCK.some(w=>message.toLowerCase().includes(w)))return res.status(422).json({error:"blocked"});
-  const mod=await groqChat([{role:"system",content:"Moderator. Reply ONLY ALLOW or BLOCK. BLOCK if insult, abuse, hate, harassment, sexual, personal attack. Otherwise ALLOW."},{role:"user",content:message}],"llama-3.1-8b-instant",200);
+  const mod=await groqChat([{role:"system",content:"Moderator. Reply ONLY ALLOW or BLOCK. BLOCK if insult, abuse, hate, harassment, sexual, personal attack. Otherwise ALLOW."},{role:"user",content:message}],"openai/gpt-oss-safeguard-20b",200);
   if(mod&&mod.toUpperCase().includes("BLOCK"))return res.status(422).json({error:"blocked by AI moderator"});
   const msg={id:Date.now()+Math.random(),user,message,text:message,time:new Date().toISOString()};
   db.chats.push(msg);save();broadcast({type:"chat",chat:msg});res.json({ok:true,message:msg});
