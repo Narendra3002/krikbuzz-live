@@ -64,8 +64,34 @@ GET  /api/push/vapid-public-key
 POST /api/push/subscribe
 GET  /api/admin/stats                (admin only)
 POST /api/admin/reset/demo           (admin only)
+POST /api/matches/demo/simulate    (admin only)
 WS   /ws?matchId=demo&since=0
 
 ## Tests
-npm test
+cd server && npm test
 API=http://localhost:10000 npm test
+## Test logins
+- Fan: demo@krikbuzz.live / Demo@1234
+- Admin: configured via ADMIN_EMAIL / ADMIN_PASSWORD environment variables;
+  credentials shared with the evaluator privately (admin can reset the match).
+
+## Feature status
+| Area | Status |
+| --- | --- |
+| Live score, scorecard, CRR/RRR, target, result, auto next match | Done |
+| WebSocket ball stream with reconnect replay | Done |
+| AI commentary, innings summary, Ask-the-Match | Done |
+| Auth (bcrypt + JWT), admin role | Done |
+| Over predictions + leaderboard | Done |
+| Moderated fan chat with rate limiting | Done |
+| Wicket popup, boundary toasts, Web Push | Done |
+| Installable offline PWA | Done |
+| Postgres persistence, Redis pub/sub + leader lock | Done |
+| Automated API tests | Done |
+
+## AI usage log
+- Runtime commentary/summary/Ask-the-Match/moderation: Groq primary,
+  Gemini and Cloudflare Workers AI fallbacks, template fallback last.
+- Development: AI coding assistant used for implementation, debugging,
+  deployment configuration, and documentation; all code reviewed and
+  tested by the author before commit.
