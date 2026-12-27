@@ -62,7 +62,7 @@ function scorePredictions(){
  let changed=false;
  for(const p of db.predictions){
   if(p.scored||p.matchNo!==db.state.matchNo)continue;
-  const ob=inningsBalls(p.innings).filter(b=>b.over===p.over); if(ob.length<6)continue;
+  const ob=inningsBalls(p.innings).filter(b=>b.over===p.over);const endedInn=p.innings<db.state.innings||db.state.status==="finished"||db.state.status==="innings_break";if(ob.length<6&&!endedInn)continue;if(!ob.length){p.points=0;p.scored=true;changed=true;continue;}
   const runs=ob.reduce((s,b)=>s+b.runs,0),actual=bucketOf(runs),order=["0-5","6-10","11+"];
   const diff=Math.abs(order.indexOf(actual)-order.indexOf(p.bucket));
   p.points=diff===0?10:diff===1?3:0;p.actualRuns=runs;p.actualBucket=actual;p.scored=true;changed=true;
@@ -308,5 +308,5 @@ function simulateBall(){
  return nb;
 }
 await loadDb();
-setInterval(()=>{if(isLeader)simulateBall();},3000);
+setInterval(()=>{if(isLeader)simulateBall();},2500);
 server.listen(PORT,()=>console.log(`Server on ${PORT} | Groq: ${GROQ_KEY?"enabled":"MISSING"} | Gemini: ${GEMINI_KEY?"enabled":"MISSING"} | Cloudflare: ${CF_TOKEN&&CF_ACCOUNT?"enabled":"MISSING"}`));

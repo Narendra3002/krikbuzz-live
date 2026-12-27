@@ -38,3 +38,12 @@ without REDIS_URL it runs single-instance.
   automatic takeover when the leader dies or deploys.
 - AI fallback chain over single provider: commentary survives rate limits;
   template fallback guarantees a line for every ball.
+
+## What breaks first at 100,000 fans
+- Single Render instance WebSocket connections/memory and egress break first,
+  before Postgres, because every ball fans out to every socket.
+- Mitigation already in place: Redis pub/sub lets multiple API instances share
+  one simulator leader and fan out to their local sockets.
+- Next steps: horizontal instances behind a load balancer, sticky-free WS
+  reconnect with seq replay, CDN for static PWA assets, batched DB writes,
+  and moving chat/AI calls to queues with stricter rate limits.
