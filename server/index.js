@@ -4,8 +4,11 @@ import { WebSocketServer } from "ws"; import { fileURLToPath } from "url";
 const __filename=fileURLToPath(import.meta.url); const __dirname=path.dirname(__filename);
 const app=express(); app.use(cors()); app.use(express.json());
 const PORT=process.env.PORT||10000; const GROQ_KEY=process.env.GROQ_API_KEY;
+const GEMINI_KEY=process.env.GEMINI_API_KEY;
+const CF_TOKEN=process.env.CLOUDFLARE_API_TOKEN;
+const CF_ACCOUNT=process.env.CLOUDFLARE_ACCOUNT_ID;
 const SECRET=process.env.AUTH_SECRET||"krikbuzz-secret-change-me";
-const DB_FILE=path.join(__dirname,"data.json"); let groqDisabledUntil=0;
+const DB_FILE=path.join(__dirname,"data.json");
 const TEAMS={
   IND:{name:"India",short:"IND",players:["Rohit Sharma","Shubman Gill","Virat Kohli","Suryakumar Yadav","Rishabh Pant","Hardik Pandya","Ravindra Jadeja","Axar Patel","Kuldeep Yadav","Jasprit Bumrah","Mohammed Siraj"],bowlers:["Jasprit Bumrah","Mohammed Siraj","Hardik Pandya","Ravindra Jadeja","Kuldeep Yadav","Axar Patel"]},
   AUS:{name:"Australia",short:"AUS",players:["Travis Head","Mitchell Marsh","Steve Smith","Marnus Labuschagne","Glenn Maxwell","Marcus Stoinis","Alex Carey","Pat Cummins","Mitchell Starc","Adam Zampa","Josh Hazlewood"],bowlers:["Mitchell Starc","Josh Hazlewood","Pat Cummins","Adam Zampa","Glenn Maxwell","Marcus Stoinis"]}
@@ -13,9 +16,9 @@ const TEAMS={
 function freshState(matchNo=1,seqCounter=0){return{matchNo,seqCounter,innings:1,battingTeam:"IND",bowlingTeam:"AUS",strikerIdx:0,nonStrikerIdx:1,nextBatsmanIdx:2,target:null,firstInningsTotal:null,status:"live",result:"",breakTicks:0};}
 function hashPw(pw){const salt=crypto.randomBytes(8).toString("hex");return salt+":"+crypto.createHash("sha256").update(salt+pw).digest("hex");}
 function checkPw(pw,stored){if(!stored.includes(":"))return pw===stored;const[salt,h]=stored.split(":");return crypto.createHash("sha256").update(salt+pw).digest("hex")===h;}
-let db={users:[],chats:[],predictions:[],balls:[],state:freshState()};
+let db={users:[],chats:[],predictions:[],balls:[],pushSubs:[],state:freshState()};
 if(fs.existsSync(DB_FILE)){try{db=JSON.parse(fs.readFileSync(DB_FILE,"utf8"))||{};}catch{}}
-db.users=db.users||[];db.chats=db.chats||[];db.predictions=db.predictions||[];db.balls=db.balls||[];
+db.users=db.users||[];db.chats=db.chats||[];db.predictions=db.predictions||[];db.balls=db.balls||[];db.pushSubs=db.pushSubs||[];
 if(db.balls.length&&!db.balls[0].battingTeam){db.balls=[];db.predictions=[];db.chats=[];db.state=freshState();}
 db.state=db.state||freshState();db.state.matchNo=db.state.matchNo||1;
 db.state.seqCounter=db.state.seqCounter||(db.balls.length?Math.max(...db.balls.map(b=>b.seq||0)):0);
@@ -31,24 +34,61 @@ function score(){const bs=curBalls();const l=bs[bs.length-1];const s=inningsScor
 function bucketOf(r){return r<=5?"0-5":r<=10?"6-10":"11+";}
 function scorePredictions(){let changed=false;for(const p of db.predictions){if(p.scored||p.matchNo!==db.state.matchNo)continue;const ob=inningsBalls(p.innings).filter(b=>b.over===p.over);if(ob.length<6)continue;const overRuns=ob.reduce((s,b)=>s+b.runs,0);const actual=bucketOf(overRuns);const order=["0-5","6-10","11+"];const diff=Math.abs(order.indexOf(actual)-order.indexOf(p.bucket));p.points=diff===0?10:diff===1?3:0;p.actualRuns=overRuns;p.actualBucket=actual;p.scored=true;changed=true;}if(changed)save();}
 scorePredictions();save();
-async function groqChat(messages,model="qwen/qwen3.8-27b",maxTokens=500){
-  if(!GROQ_KEY||Date.now()<groqDisabledUntil)return null;
+const modelDisabledUntil={};
+async function geminiChat(messages,maxTokens=500){
+  if(!GEMINI_KEY)return null;
   try{
-    const r=await fetch("https://api.groq.com/openai/v1/chat/completions",{method:"POST",headers:{"Authorization":`Bearer ${GROQ_KEY}`,"Content-Type":"application/json"},body:JSON.stringify({model,messages,temperature:0.2,max_tokens:maxTokens,reasoning_effort:"low"})});
+    const r=await fetch("https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",{method:"POST",headers:{"Authorization":`Bearer ${GEMINI_KEY}`,"Content-Type":"application/json"},body:JSON.stringify({model:"gemini-2.5-flash",messages,temperature:0.2,max_tokens:maxTokens})});
     const j=await r.json();
-    if(j?.error){console.log("GROQ ERROR:",j.error.message);if(String(j.error.message).toLowerCase().includes("rate limit"))groqDisabledUntil=Date.now()+(String(j.error.message).includes("per day")?15*60*1000:65*1000);return null;}
+    if(j?.error){console.log("GEMINI ERROR:",j.error.message);return null;}
     return j?.choices?.[0]?.message?.content?.trim()||null;
-  }catch(e){console.log("GROQ FETCH ERROR:",e.message);return null;}
+  }catch(e){console.log("GEMINI FETCH ERROR:",e.message);return null;}
+}
+async function cloudflareChat(messages,maxTokens=500){
+  if(!CF_TOKEN||!CF_ACCOUNT)return null;
+  try{
+    const r=await fetch(`https://api.cloudflare.com/client/v4/accounts/${CF_ACCOUNT}/ai/run/@cf/meta/llama-3.1-8b-instruct-fast`,{method:"POST",headers:{"Authorization":`Bearer ${CF_TOKEN}`,"Content-Type":"application/json"},body:JSON.stringify({messages,max_tokens:maxTokens})});
+    const j=await r.json();
+    if(!j?.success){console.log("CF ERROR:",JSON.stringify(j?.errors||j));return null;}
+    return j?.result?.response?.trim()||null;
+  }catch(e){console.log("CF FETCH ERROR:",e.message);return null;}
+}
+async function groqChat(messages,model="qwen/qwen3.8-27b",maxTokens=500){
+  if(GROQ_KEY&&Date.now()>=(modelDisabledUntil[model]||0)){
+    try{
+      const r=await fetch("https://api.groq.com/openai/v1/chat/completions",{method:"POST",headers:{"Authorization":`Bearer ${GROQ_KEY}`,"Content-Type":"application/json"},body:JSON.stringify({model,messages,temperature:0.2,max_tokens:maxTokens,reasoning_effort:"low"})});
+      const j=await r.json();
+      if(j?.error){console.log("GROQ ERROR:",model,j.error.message);if(String(j.error.message).toLowerCase().includes("rate limit"))modelDisabledUntil[model]=Date.now()+(String(j.error.message).includes("per day")?60*60*1000:65*1000);}
+      else{const out=j?.choices?.[0]?.message?.content?.trim();if(out)return out;}
+    }catch(e){console.log("GROQ FETCH ERROR:",e.message);}
+  }
+  return (await geminiChat(messages,maxTokens))||(await cloudflareChat(messages,maxTokens));
 }
 function templateCommentary(runs,isWicket){if(isWicket)return["Bowled! Big moment!","Edged and taken! Huge wicket.","Clean bowled! Stumps shattered."][Math.floor(Math.random()*3)];if(runs===6)return["Launched over long-on, SIX!","Picked up over fine leg, SIX!","Massive hit, into the stands!"][Math.floor(Math.random()*3)];if(runs===4)return["Crashed away for four!","Beautiful cover drive, four!","Short and punished, four!"][Math.floor(Math.random()*3)];if(runs===0)return["Dot ball, good pressure.","Beaten outside off.","Good length, no run."][Math.floor(Math.random()*3)];return[`Worked away for ${runs} run(s).`,`Pushed to long-on, ${runs} run(s).`,`Tucked away, ${runs} run(s).`][Math.floor(Math.random()*3)];}
 async function aiCommentary(ball){
-  if(clients.size===0) return;
-  if(!ball.isWicket && ball.runs!==6) return;
-  const line=await groqChat([
-    {role:"system",content:"Cricket commentator. One short line only, max 15 words. Use ONLY given ball data. Never invent score, player or shot not given."},
-    {role:"user",content:`Innings ${ball.innings}, over ${ball.over}.${ball.ballInOver}, ${ball.bowler} to ${ball.batsman}, ${ball.isWicket?"WICKET":ball.runs+" run(s)"}, ${ball.battingTeam} ${ball.totalRuns}/${ball.totalWickets}`}
-  ],"openai/gpt-oss-120b",300);
-  if(line){ball.commentary=line.replace(/^"|"$/g,"");save();broadcast({type:"commentary",seq:ball.seq,commentary:ball.commentary});}
+  if(clients.size===0)return;
+  const models=["openai/gpt-oss-20b","openai/gpt-oss-120b","qwen/qwen3.8-27b"];
+  const start=ball.seq%models.length;
+  for(let i=0;i<models.length;i++){
+    const model=models[(start+i)%models.length];
+    const line=await groqChat([
+      {role:"system",content:"Cricket commentator. One short line only, max 15 words. Use ONLY given ball data. Never invent score, player or shot not given."},
+      {role:"user",content:`Innings ${ball.innings}, over ${ball.over}.${ball.ballInOver}, ${ball.bowler} to ${ball.batsman}, ${ball.isWicket?"WICKET":ball.runs+" run(s)"}, ${ball.battingTeam} ${ball.totalRuns}/${ball.totalWickets}`}
+    ],model,200);
+    if(line){ball.commentary=line.replace(/^"|"$/g,"");save();broadcast({type:"commentary",seq:ball.seq,commentary:ball.commentary});return;}
+  }
+}
+let webpush=null;
+if(process.env.VAPID_PUBLIC_KEY&&process.env.VAPID_PRIVATE_KEY){
+  import("web-push").then(m=>{webpush=m.default;webpush.setVapidDetails("mailto:admin@krikbuzz.live",process.env.VAPID_PUBLIC_KEY,process.env.VAPID_PRIVATE_KEY);console.log("Web Push enabled");}).catch(e=>console.log("web-push not installed",e.message));
+}
+async function sendWicketPush(ball){
+  if(!webpush||!db.pushSubs.length)return;
+  const payload=JSON.stringify({title:"🏏 WICKET!",body:`${ball.batsman} out • ${ball.battingTeam} ${ball.totalRuns}/${ball.totalWickets}`});
+  for(const sub of [...db.pushSubs]){
+    try{await webpush.sendNotification(sub,payload);}
+    catch{db.pushSubs=db.pushSubs.filter(s=>s.endpoint!==sub.endpoint);save();}
+  }
 }
 let inningsSummary=null;
 async function makeSummary(inn){
@@ -57,23 +97,26 @@ async function makeSummary(inn){
   const topScorer=Object.entries(bat).sort((a,b)=>b[1]-a[1])[0];
   const wkts=bs.filter(b=>b.isWicket).length;
   const fallback=`- ${bs[0].battingTeam} ${s.runs}/${s.wickets}\n- Top scorer ${topScorer[0]} ${topScorer[1]}\n- ${wkts} wickets fell`;
-  const ai=clients.size===0?null:await groqChat([
+  const ai=await groqChat([
     {role:"system",content:"Write innings summary with exactly 3 highlights, bullet lines starting with -. Use ONLY given data, never invent numbers."},
     {role:"user",content:`Innings ${inn}, ${bs[0].battingTeam} ${s.runs}/${s.wickets}, top scorer ${topScorer[0]} ${topScorer[1]}, wickets ${wkts}`}
-  ],"openai/gpt-oss-20b",500);
+  ],"openai/gpt-oss-120b",500);
   inningsSummary={innings:inn,team:bs[0].battingTeam,score:`${s.runs}/${s.wickets}`,summary:ai||fallback};
   broadcast({type:"summary",summary:inningsSummary});
 }
 function makeToken(u){const payload=Buffer.from(JSON.stringify({id:u.id,email:u.email,role:u.role,exp:Date.now()+7*24*60*60*1000})).toString("base64url");const sig=crypto.createHmac("sha256",SECRET).update(payload).digest("base64url");return payload+"."+sig;}
 function getUserFromToken(req){const t=(req.headers.authorization||"").replace("Bearer ","");if(!t||!t.includes("."))return null;const[payload,sig]=t.split(".");const expected=crypto.createHmac("sha256",SECRET).update(payload).digest("base64url");if(sig!==expected)return null;try{const data=JSON.parse(Buffer.from(payload,"base64url").toString());if(data.exp&&Date.now()>data.exp)return null;return db.users.find(u=>u.id===data.id&&u.email===data.email)||null;}catch{return null;}}
+function requireAdmin(req,res){const u=getUserFromToken(req);if(!u||u.role!=="admin"){res.status(403).json({error:"admin only"});return null;}return u;}
 app.post("/api/auth/signup",(req,res)=>{const{email,password,name}=req.body||{};if(!email||!password||!name)return res.status(400).json({error:"all fields required"});if(db.users.find(u=>u.email===email))return res.status(400).json({error:"user exists, login"});const user={id:Date.now(),name,email,password:hashPw(password),role:"fan"};db.users.push(user);save();res.json({token:makeToken(user),user:{name:user.name,email:user.email,role:user.role}});});
 app.post("/api/auth/login",(req,res)=>{const{email,password}=req.body||{};const user=db.users.find(u=>u.email===email);if(!user||!checkPw(password||"",user.password))return res.status(401).json({error:"invalid email/password"});res.json({token:makeToken(user),user:{name:user.name,email:user.email,role:user.role}});});
-app.get("/api/health",(req,res)=>res.json({status:"ok",ai:GROQ_KEY?"groq-enabled":"groq-missing",score:score()}));
-app.get("/api/matches/demo/summary",(req,res)=>res.json(inningsSummary||{summary:null}));
+app.get("/api/health",(req,res)=>res.json({status:"ok",ai:{groq:!!GROQ_KEY,gemini:!!GEMINI_KEY,cloudflare:!!(CF_TOKEN&&CF_ACCOUNT)},push:webpush?"enabled":"local-only",redis:process.env.REDIS_URL?"enabled":"single-instance",score:score()}));
+app.get("/api/push/vapid-public-key",(req,res)=>res.json({key:process.env.VAPID_PUBLIC_KEY||null}));
+app.post("/api/push/subscribe",(req,res)=>{const sub=req.body;if(!sub?.endpoint)return res.status(400).json({error:"subscription required"});if(!db.pushSubs.some(s=>s.endpoint===sub.endpoint)){db.pushSubs.push(sub);save();}res.json({ok:true});});
 app.get("/api/matches",(req,res)=>res.json([{id:"demo",format:"T20",team1:"IND",team2:"AUS",teams:TEAMS,state:db.state,score:score()}]));
-app.get("/api/matches/demo",(req,res)=>res.json({id:"demo",format:"T20",team1:"IND",team2:"AUS",teams:TEAMS,state:db.state,score:score(),balls:curBalls()}));
-app.get("/api/matches/:id/balls",(req,res)=>{if(req.params.id!=="demo")return res.status(404).json({error:"match not found"});const since=parseInt(req.query.since||"0");res.json({balls:db.balls.filter(b=>b.seq>since),state:db.state,teams:TEAMS,...score(),score:score()});});
-app.post("/api/matches/demo/ask",async(req,res)=>{
+app.get("/api/matches/:id/summary",(req,res)=>res.json(inningsSummary||{summary:null}));
+app.get("/api/matches/:id/balls",(req,res)=>{const since=parseInt(req.query.since||"0");res.json({balls:db.balls.filter(b=>b.seq>since),state:db.state,teams:TEAMS,...score(),score:score()});});
+app.get("/api/matches/:id",(req,res)=>res.json({id:req.params.id,format:"T20",team1:"IND",team2:"AUS",teams:TEAMS,state:db.state,score:score(),balls:curBalls()}));
+app.post("/api/matches/:id/ask",async(req,res)=>{
   const question=(req.body?.question||"").trim();if(!question)return res.status(400).json({error:"question required"});
   const s=score();const bat={},bowl={};
   curBalls().forEach(b=>{
@@ -91,8 +134,8 @@ app.post("/api/matches/demo/ask",async(req,res)=>{
 });
 const BLOCK=["stupid","idiot","fuck","bitch","bastard","kill yourself"];
 const chatHits=new Map();
-app.get("/api/matches/demo/chat",(req,res)=>res.json(db.chats.slice(-50)));
-app.post("/api/matches/demo/chat",async(req,res)=>{
+app.get("/api/matches/:id/chat",(req,res)=>res.json(db.chats.slice(-50)));
+app.post("/api/matches/:id/chat",async(req,res)=>{
   const message=(req.body?.text||req.body?.message||"").trim();const user=(req.body?.user||"Fan").trim().slice(0,20);
   if(!message)return res.status(400).json({error:"message required"});
   const key=user+":"+(req.ip||"");const now=Date.now();
@@ -112,8 +155,8 @@ function expectedPrediction(){
   if(!bs.length)return{innings:db.state.innings,over:0};
   return{innings:db.state.innings,over:bs[bs.length-1].over+1};
 }
-app.get("/api/matches/demo/predictions",(req,res)=>{scorePredictions();res.json(db.predictions.filter(p=>p.matchNo===db.state.matchNo).slice(-50));});
-app.get("/api/matches/demo/predict",(req,res)=>{scorePredictions();res.json(db.predictions.filter(p=>p.matchNo===db.state.matchNo).slice(-50));});
+app.get("/api/matches/:id/predictions",(req,res)=>{scorePredictions();res.json(db.predictions.filter(p=>p.matchNo===db.state.matchNo).slice(-50));});
+app.get("/api/matches/:id/predict",(req,res)=>{scorePredictions();res.json(db.predictions.filter(p=>p.matchNo===db.state.matchNo).slice(-50));});
 function addPrediction(req,res){
   const userObj=getUserFromToken(req);if(!userObj)return res.status(401).json({error:"login required"});
   const{innings,over,bucket,prediction}=req.body||{};
@@ -126,13 +169,12 @@ function addPrediction(req,res){
   const p={id:Date.now()+Math.random(),matchNo:db.state.matchNo,user:userObj.name,innings:inn,over:o,bucket:b,prediction:`Inn ${inn} Over ${o}: ${b}`,scored:false,points:0,time:new Date().toISOString()};
   db.predictions.push(p);save();res.json({ok:true,prediction:p});
 }
-app.post("/api/matches/demo/predictions",addPrediction);
-app.post("/api/matches/demo/predict",addPrediction);
-app.get("/api/matches/demo/leaderboard",(req,res)=>{scorePredictions();const map={};for(const p of db.predictions.filter(p=>p.matchNo===db.state.matchNo)){map[p.user]=map[p.user]||{user:p.user,points:0,predictions:0};map[p.user].predictions+=1;if(p.scored)map[p.user].points+=p.points;}res.json(Object.values(map).sort((a,b)=>b.points-a.points).slice(0,10));});
+app.post("/api/matches/:id/predictions",addPrediction);
+app.post("/api/matches/:id/predict",addPrediction);
+app.get("/api/matches/:id/leaderboard",(req,res)=>{scorePredictions();const map={};for(const p of db.predictions.filter(p=>p.matchNo===db.state.matchNo)){map[p.user]=map[p.user]||{user:p.user,points:0,predictions:0};map[p.user].predictions+=1;if(p.scored)map[p.user].points+=p.points;}res.json(Object.values(map).sort((a,b)=>b.points-a.points).slice(0,10));});
 app.get("/api/admin/stats",(req,res)=>res.json({totalUsers:db.users.length,totalPredictions:db.predictions.length,totalChats:db.chats.length,totalBalls:db.balls.length,...score()}));
-function requireAdmin(req,res){const u=getUserFromToken(req);if(!u||u.role!=="admin"){res.status(403).json({error:"admin only"});return null;}return u;}
 app.post("/api/admin/reset/demo",(req,res)=>{if(!requireAdmin(req,res))return;const seq=db.state.seqCounter;db.balls=[];db.chats=[];db.predictions=[];db.state=freshState(1,seq);inningsSummary=null;save();broadcast({type:"reset"});res.json({ok:true});});
-app.post("/api/matches/:id/simulate",(req,res)=>{if(req.params.id!=="demo")return res.status(404).json({error:"match not found"});if(!requireAdmin(req,res))return;const ball=simulateBall();res.json({ok:true,ball,score:score()});});
+app.post("/api/matches/:id/simulate",(req,res)=>{if(!requireAdmin(req,res))return;const ball=simulateBall();res.json({ok:true,ball,score:score()});});
 const server=http.createServer(app);const wss=new WebSocketServer({server});let clients=new Set();let redisPub=null;
 function broadcast(obj){const s=JSON.stringify(obj);if(redisPub){redisPub.publish("krikbuzz",s);return;}for(const ws of clients){try{if(ws.readyState===1)ws.send(s);}catch{}}}
 if(process.env.REDIS_URL){
@@ -204,7 +246,8 @@ function simulateBall(){
   if(status==="innings_break")makeSummary(1);
   if(status==="finished")makeSummary(2);
   aiCommentary(nb);
+  if(isWicket)sendWicketPush(nb);
   return nb;
 }
 setInterval(simulateBall,3000);
-server.listen(PORT,()=>console.log(`Server on ${PORT} | Groq: ${GROQ_KEY?"enabled":"MISSING"}`));
+server.listen(PORT,()=>console.log(`Server on ${PORT} | Groq: ${GROQ_KEY?"enabled":"MISSING"} | Gemini: ${GEMINI_KEY?"enabled":"MISSING"} | Cloudflare: ${CF_TOKEN&&CF_ACCOUNT?"enabled":"MISSING"}`));
