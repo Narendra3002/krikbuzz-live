@@ -2,7 +2,7 @@
 
 Real-time IND vs AUS T20 match centre: live ball-by-ball simulation over WebSocket, AI commentary on every ball, Ask-the-Match, over predictions with leaderboard, moderated fan chat, wicket popups/notifications, and an installable offline PWA.
 
-Live frontend: https://krikbuzz-live.vercel.app
+Live frontend: https://krikbuzz-live-sandy-six.vercel.app
 Live API: https://krikbuzz-live-synb.onrender.com/api/health
 
 ## Features
