@@ -167,7 +167,7 @@ const chatHits=new Map();
 app.get("/api/matches/:id/chat",(req,res)=>res.json(db.chats.slice(-50)));
 app.post("/api/matches/:id/chat",async(req,res)=>{
  const message=(req.body?.text||req.body?.message||"").trim().slice(0,300);
- const logged=authUser(req);const user=(logged?.name||req.body?.user||"Fan").trim().slice(0,20);
+ const logged=authUser(req);const user=(logged?.name||"Guest").slice(0,20);
  if(!message)return res.status(400).json({error:"message required"});
  const key=(req.ip||"")+":"+user,now=Date.now();
  const hits=(chatHits.get(key)||[]).filter(t=>now-t<10000);
