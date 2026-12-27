@@ -94,6 +94,7 @@ async function aiChat(messages,model="qwen/qwen3.8-27b",maxTokens=500){
 }
 const template=(runs,w)=>w?"Wicket! Big moment in the match.":runs===6?"Launched away, SIX!":runs===4?"Crashed away for four!":runs===0?"Dot ball, good pressure.":`Worked away for ${runs} run(s).`;
 async function aiCommentary(ball){
+ if(clients.size===0)return;
  const models=["openai/gpt-oss-20b","openai/gpt-oss-120b","qwen/qwen3.8-27b"];
  const line=await aiChat([
   {role:"system",content:"Cricket commentator. One short line only, max 15 words. Use ONLY given ball data. Never invent score, player or shot not given."},
