@@ -72,8 +72,7 @@ cd server && npm test
 API=http://localhost:10000 npm test
 ## Test logins
 - Fan: demo@krikbuzz.live / Demo@1234
-- Admin: configured via ADMIN_EMAIL / ADMIN_PASSWORD environment variables;
-  credentials shared with the evaluator privately (admin can reset the match).
+- Admin: krikbuzzadmin@gmail.com / krikbuzz@123
 
 ## Feature status
 | Area | Status |
