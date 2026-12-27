@@ -142,7 +142,7 @@ app.post("/api/auth/login",async(req,res)=>{
  if(!user||!(await bcrypt.compare(password,user.password).catch(()=>false)))return res.status(401).json({error:"invalid email/password"});
  res.json({token:makeToken(user),user:{name:user.name,email:user.email,role:user.role}});
 });
-app.get("/api/health",(req,res)=>res.json({status:"ok",ai:{groq:!!GROQ_KEY,gemini:!!GEMINI_KEY,cloudflare:!!(CF_TOKEN&&CF_ACCOUNT)},db:pool?"neon":"file",push:webpush?"enabled":"local-only",redis:process.env.REDIS_URL?"enabled":"single-instance",score:score()}));
+app.get("/api/health",(req,res)=>res.json({status:"ok",ai:{groq:!!GROQ_KEY,gemini:!!GEMINI_KEY,cloudflare:!!(CF_TOKEN&&CF_ACCOUNT)},db:pool?"neon":"file",push:webpush?"enabled":"local-only",redis:process.env.REDIS_URL?"enabled":"single-instance",leader:isLeader,score:score()}));
 app.get("/api/push/vapid-public-key",(req,res)=>res.json({key:process.env.VAPID_PUBLIC_KEY||null}));
 app.post("/api/push/subscribe",(req,res)=>{const sub=req.body;if(!sub?.endpoint)return res.status(400).json({error:"subscription required"});if(!db.pushSubs.some(s=>s.endpoint===sub.endpoint)){db.pushSubs.push(sub);save();}res.json({ok:true});});
 app.get("/api/matches",(req,res)=>res.json([{id:"demo",format:"T20",team1:"IND",team2:"AUS",teams:TEAMS,state:db.state,score:score()}]));
@@ -211,6 +211,21 @@ app.post("/api/matches/:id/simulate",(req,res)=>{if(!requireAdmin(req,res))retur
 const server=http.createServer(app);
 const wss=new WebSocketServer({server,path:"/ws"});
 let clients=new Set(),redisPub=null;
+let isLeader=!process.env.REDIS_URL;
+const instanceId=Math.random().toString(36).slice(2)+Date.now();
+async function leaderTick(){
+ if(!redisPub)return;
+ try{
+  if(isLeader){
+   const owner=await redisPub.get("simulator:leader");
+   if(owner===instanceId){await redisPub.expire("simulator:leader",10);return;}
+   isLeader=false;
+  }
+  const res=await redisPub.set("simulator:leader",instanceId,{EX:10,NX:true});
+  isLeader=res==="OK";
+  if(isLeader)console.log("Simulator leader:",instanceId);
+ }catch(e){console.log("Leader lock error",e.message);}
+}
 function broadcast(obj){
  const s=JSON.stringify(obj);
  if(redisPub){redisPub.publish("krikbuzz",s).catch(()=>{});return;}
@@ -221,9 +236,27 @@ if(process.env.REDIS_URL){
   const sub=createClient({url:process.env.REDIS_URL});redisPub=createClient({url:process.env.REDIS_URL});
   sub.on("error",e=>console.log("Redis sub error",e.message));redisPub.on("error",e=>console.log("Redis pub error",e.message));
   await sub.connect();await redisPub.connect();
-  await sub.subscribe("krikbuzz",msg=>{for(const ws of clients)try{if(ws.readyState===1)ws.send(msg);}catch{}});
+  await sub.subscribe("krikbuzz",msg=>{
+   try{
+    const o=JSON.parse(msg);
+    if(o.type==="ball"&&!db.balls.some(b=>b.seq===o.seq)){
+     const{type,...ball}=o;db.balls.push(ball);db.balls=db.balls.slice(-2000);
+     db.state.seqCounter=Math.max(db.state.seqCounter,o.seq);
+     db.state.matchNo=o.matchNo;db.state.status=o.status;db.state.result=o.result;db.state.target=o.target;
+     db.state.innings=o.innings;db.state.battingTeam=o.battingTeam;db.state.bowlingTeam=o.bowlingTeam;
+     scorePredictions();
+    }
+    if(o.type==="commentary"){const b=db.balls.find(b=>b.seq===o.seq);if(b)b.commentary=o.commentary;}
+    if(o.type==="chat"&&!db.chats.some(c=>c.id===o.chat.id))db.chats.push(o.chat);
+    if(o.type==="summary")inningsSummary=o.summary;
+    if(o.type==="state"){db.state=o.state;}
+    if(o.type==="reset"&&o.matchNo!==db.state.matchNo){const seq=db.state.seqCounter;db.balls=db.balls.filter(b=>b.matchNo===o.matchNo);db.predictions=[];db.state=freshState(o.matchNo,seq);inningsSummary=null;}
+   }catch{}
+   for(const ws of clients)try{if(ws.readyState===1)ws.send(msg);}catch{}
+  });
   console.log("Redis pub/sub enabled");
- }).catch(e=>console.log("Redis not available",e.message));
+  await leaderTick();setInterval(leaderTick,4000);
+ }).catch(e=>{isLeader=true;console.log("Redis not available, single-instance leader",e.message);});
 }
 wss.on("connection",(ws,req)=>{
  clients.add(ws);
@@ -275,5 +308,5 @@ function simulateBall(){
  return nb;
 }
 await loadDb();
-setInterval(simulateBall,3000);
+setInterval(()=>{if(isLeader)simulateBall();},3000);
 server.listen(PORT,()=>console.log(`Server on ${PORT} | Groq: ${GROQ_KEY?"enabled":"MISSING"} | Gemini: ${GEMINI_KEY?"enabled":"MISSING"} | Cloudflare: ${CF_TOKEN&&CF_ACCOUNT?"enabled":"MISSING"}`));
