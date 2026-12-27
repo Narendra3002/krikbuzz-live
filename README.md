@@ -70,6 +70,13 @@ WS   /ws?matchId=demo&since=0
 ## Tests
 cd server && npm test
 API=http://localhost:10000 npm test
+
+## Verified live checks
+- Ball interval: 4 balls in 10 seconds on production.
+- WebSocket fan-out: 50/50 clients received the same ball, 8ms spread (server/tests/load50.mjs).
+- Chat rate limit: 5 messages allowed, next requests returned 429.
+- Prediction: first submission 200, duplicate 400 Already predicted, locks when the over starts.
+- Ask-the-Match: answered top scorer from match data, refused an unrelated weather question.
 ## Test logins
 - Fan: demo@krikbuzz.live / Demo@1234
 - Admin: krikbuzzadmin@gmail.com / krikbuzz@123
