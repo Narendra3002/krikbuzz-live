@@ -1,16 +1,16 @@
 {
   "name": "server",
   "version": "1.0.0",
-  "description": "",
+  "description": "Krikbuzz Live API and WebSocket server",
   "main": "index.js",
   "scripts": {
     "start": "node index.js",
-    "dev": "nodemon index.js"
+    "dev": "nodemon index.js",
+    "test": "node tests/contract.test.mjs"
   },
-  "keywords": [],
-  "author": "",
   "license": "ISC",
   "type": "module",
+  "engines": { "node": ">=20" },
   "dependencies": {
     "bcryptjs": "^3.0.3",
     "cors": "^2.8.6",
@@ -23,7 +23,5 @@
     "web-push": "^3.6.7",
     "ws": "^8.23.4"
   },
-  "devDependencies": {
-    "nodemon": "^3.1.14"
-  }
+  "devDependencies": { "nodemon": "^3.1.14" }
 }

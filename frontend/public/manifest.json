@@ -1,1 +1,15 @@
-{"name":"Krikbuzz Live","short_name":"Krikbuzz","start_url":"/","display":"standalone","background_color":"#0f1226","theme_color":"#0f1226","icons":[{"src":"/vite.svg","sizes":"any","type":"image/svg+xml"}]}
+{
+  "name": "Krikbuzz Live",
+  "short_name": "Krikbuzz",
+  "description": "Live IND vs AUS T20 match centre with AI commentary, predictions and fan chat",
+  "id": "/",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#0f1226",
+  "theme_color": "#0f1226",
+  "icons": [
+    { "src": "/icons.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any" },
+    { "src": "/favicon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "maskable" }
+  ]
+}
