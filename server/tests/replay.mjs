@@ -1,0 +1,12 @@
+import WebSocket from "ws";
+const B="https://krikbuzz-live-synb.onrender.com";
+const h=await (await fetch(B+"/api/health")).json();
+const since=h.score.seq-5;
+console.log("current seq",h.score.seq,"reconnect since",since);
+const seqs=[];
+const ws=new WebSocket(`wss://krikbuzz-live-synb.onrender.com/ws?matchId=demo&since=${since}`);
+ws.on("message",d=>{const m=JSON.parse(d); if(m.type==="ball") seqs.push(m.seq);});
+await new Promise(r=>setTimeout(r,4000));
+ws.close();
+console.log("received",seqs);
+console.log("duplicates",seqs.length-new Set(seqs).size);
