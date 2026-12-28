@@ -16,13 +16,17 @@ const TEAMS={
 };
 const freshState=(matchNo=1,seqCounter=0)=>({matchNo,seqCounter,innings:1,battingTeam:"IND",bowlingTeam:"AUS",strikerIdx:0,nonStrikerIdx:1,nextBatsmanIdx:2,target:null,firstInningsTotal:null,status:"live",result:"",breakTicks:0});
 let db={users:[],chats:[],predictions:[],balls:[],pushSubs:[],state:freshState()};
-let saveTimer=null;
-function save(){
+let saveTimer=null,lastSave=0;
+function save(force=false){
+ const now=Date.now();
+ if(!force&&now-lastSave<30000)return;
+ lastSave=now;
  clearTimeout(saveTimer);
  saveTimer=setTimeout(async()=>{
   try{
-   if(pool) await pool.query("INSERT INTO app_state(id,data) VALUES(1,$1) ON CONFLICT(id) DO UPDATE SET data=$1",[JSON.stringify(db)]);
-   else fs.writeFileSync(DB_FILE,JSON.stringify(db,null,2));
+   const slim={...db,balls:[],chats:db.chats.slice(-50)};
+   if(pool) await pool.query("INSERT INTO app_state(id,data) VALUES(1,$1) ON CONFLICT(id) DO UPDATE SET data=$1",[JSON.stringify(slim)]);
+   else fs.writeFileSync(DB_FILE,JSON.stringify(slim,null,2));
   }catch(e){console.log("SAVE ERROR:",e.message);}
  },300);
 }
@@ -37,6 +41,10 @@ async function loadDb(){
   if(r.rows[0]) db=r.rows[0].data;
  }else if(fs.existsSync(DB_FILE)){try{db=JSON.parse(fs.readFileSync(DB_FILE,"utf8"));}catch{}}
  db.users=db.users||[];db.chats=db.chats||[];db.predictions=db.predictions||[];db.balls=db.balls||[];db.pushSubs=db.pushSubs||[];db.state=db.state||freshState();
+ if(pool){
+  const br=await pool.query("SELECT data FROM balls ORDER BY seq DESC LIMIT 240");
+  if(br.rows.length) db.balls=br.rows.map(r=>r.data).reverse();
+ }
  db.balls=db.balls.slice(-2000); db.chats=db.chats.slice(-500);
  if(process.env.ADMIN_EMAIL&&process.env.ADMIN_PASSWORD){
   const email=process.env.ADMIN_EMAIL.toLowerCase();
@@ -45,7 +53,7 @@ async function loadDb(){
   if(admin){admin.password=hash;admin.role="admin";admin.name=admin.name||"Admin";}
   else db.users.push({id:1,name:"Admin",email,password:hash,role:"admin"});
  }
- scorePredictions(); save();
+ scorePredictions(); save(true);
  console.log(pool?"Neon Postgres persistence enabled":"File persistence (DATABASE_URL missing)");
 }
 const curBalls=()=>db.balls.filter(b=>b.matchNo===db.state.matchNo);
@@ -135,7 +143,7 @@ app.post("/api/auth/signup",async(req,res)=>{
  if(!email||!password||!name)return res.status(400).json({error:"all fields required"});
  if(db.users.some(u=>u.email===email))return res.status(400).json({error:"user exists, login"});
  const user={id:Date.now(),name:String(name).slice(0,40),email,password:await bcrypt.hash(password,10),role:"fan"};
- db.users.push(user);save();res.json({token:makeToken(user),user:{name:user.name,email:user.email,role:user.role}});
+ db.users.push(user);save(true);res.json({token:makeToken(user),user:{name:user.name,email:user.email,role:user.role}});
 });
 app.post("/api/auth/login",async(req,res)=>{
  const email=(req.body?.email||"").trim().toLowerCase(),password=req.body?.password||"";
@@ -145,7 +153,7 @@ app.post("/api/auth/login",async(req,res)=>{
 });
 app.get("/api/health",(req,res)=>res.json({status:"ok",ai:{groq:!!GROQ_KEY,gemini:!!GEMINI_KEY,cloudflare:!!(CF_TOKEN&&CF_ACCOUNT)},db:pool?"neon":"file",push:webpush?"enabled":"local-only",redis:process.env.REDIS_URL?"enabled":"single-instance",leader:isLeader,score:score()}));
 app.get("/api/push/vapid-public-key",(req,res)=>res.json({key:process.env.VAPID_PUBLIC_KEY||null}));
-app.post("/api/push/subscribe",(req,res)=>{const sub=req.body;if(!sub?.endpoint)return res.status(400).json({error:"subscription required"});if(!db.pushSubs.some(s=>s.endpoint===sub.endpoint)){db.pushSubs.push(sub);save();}res.json({ok:true});});
+app.post("/api/push/subscribe",(req,res)=>{const sub=req.body;if(!sub?.endpoint)return res.status(400).json({error:"subscription required"});if(!db.pushSubs.some(s=>s.endpoint===sub.endpoint)){db.pushSubs.push(sub);save(true);}res.json({ok:true});});
 app.get("/api/matches",(req,res)=>res.json([{id:"demo",format:"T20",team1:"IND",team2:"AUS",teams:TEAMS,state:db.state,score:score()}]));
 app.get("/api/matches/:id/summary",(req,res)=>res.json(inningsSummary||{summary:null}));
 app.get("/api/matches/:id/balls",(req,res)=>{const since=parseInt(req.query.since||"0")||0;res.json({balls:db.balls.filter(b=>b.seq>since),state:db.state,teams:TEAMS,score:score()});});
@@ -178,7 +186,7 @@ app.post("/api/matches/:id/chat",async(req,res)=>{
  const mod=await aiChat([{role:"system",content:"Moderator. Reply ONLY ALLOW or BLOCK. BLOCK if insult, abuse, hate, harassment, sexual, personal attack. Otherwise ALLOW."},{role:"user",content:message}],"openai/gpt-oss-safeguard-20b",200);
  if(mod&&/\bBLOCK\b/i.test(mod))return res.status(422).json({error:"blocked by AI moderator"});
  const msg={id:String(Date.now()+Math.random()),user,message,text:message,time:new Date().toISOString()};
- db.chats.push(msg);db.chats=db.chats.slice(-500);save();broadcast({type:"chat",chat:msg});res.json({ok:true,message:msg});
+ db.chats.push(msg);db.chats=db.chats.slice(-500);save(true);broadcast({type:"chat",chat:msg});res.json({ok:true,message:msg});
 });
 function expectedPrediction(){
  const st=db.state;
@@ -197,7 +205,7 @@ function addPrediction(req,res){
  if(innings!==exp.innings||over!==exp.over)return res.status(400).json({error:`Predict Innings ${exp.innings} Over ${exp.over} (${exp.over}.1-${exp.over}.6) only. Locked when over starts.`});
  if(db.predictions.some(p=>p.matchNo===db.state.matchNo&&p.userId===user.id&&p.innings===innings&&p.over===over))return res.status(400).json({error:`Already predicted Over ${over}`});
  const p={id:String(Date.now()+Math.random()),matchNo:db.state.matchNo,userId:user.id,user:user.name,innings,over,bucket,prediction:`Inn ${innings} Over ${over}: ${bucket}`,scored:false,points:0,time:new Date().toISOString()};
- db.predictions.push(p);save();res.json({ok:true,prediction:p});
+ db.predictions.push(p);save(true);res.json({ok:true,prediction:p});
 }
 app.post("/api/matches/:id/predictions",addPrediction);
 app.post("/api/matches/:id/predict",addPrediction);
@@ -207,7 +215,7 @@ app.get("/api/matches/:id/leaderboard",(req,res)=>{
  res.json(Object.values(map).sort((a,b)=>b.points-a.points).slice(0,10));
 });
 app.get("/api/admin/stats",(req,res)=>{if(!requireAdmin(req,res))return;res.json({totalUsers:db.users.length,totalPredictions:db.predictions.length,totalChats:db.chats.length,totalBalls:db.balls.length,...score()});});
-app.post("/api/admin/reset/demo",(req,res)=>{if(!requireAdmin(req,res))return;const seq=db.state.seqCounter;db.balls=[];db.chats=[];db.predictions=[];db.state=freshState(1,seq);inningsSummary=null;save();broadcast({type:"reset",matchNo:1});res.json({ok:true});});
+app.post("/api/admin/reset/demo",(req,res)=>{if(!requireAdmin(req,res))return;const seq=db.state.seqCounter;db.balls=[];db.chats=[];db.predictions=[];db.state=freshState(1,seq);inningsSummary=null;save(true);broadcast({type:"reset",matchNo:1});res.json({ok:true});});
 app.post("/api/matches/:id/simulate",(req,res)=>{if(!requireAdmin(req,res))return;const ball=simulateBall();res.json({ok:true,ball,score:score()});});
 const server=http.createServer(app);
 const wss=new WebSocketServer({server,path:"/ws"});
