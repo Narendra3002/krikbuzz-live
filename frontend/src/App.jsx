@@ -1,6 +1,6 @@
 import { useEffect, useState, useRef } from "react";
-const API = "https://krikbuzz-live-synb.onrender.com";
-const WS_URL = "wss://krikbuzz-live-synb.onrender.com";
+const API = "https://krikbuzz-live-production-83721787.up.railway.app";
+const WS_URL = "wss://krikbuzz-live-production-83721787.up.railway.app";
 const safeParse = (v, fallback) => { try { return JSON.parse(v) ?? fallback; } catch { return fallback; } };
 function urlBase64ToUint8Array(base64String) {
   const padding = "=".repeat((4 - base64String.length % 4) % 4);
